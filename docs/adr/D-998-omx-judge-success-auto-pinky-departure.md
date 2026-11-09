@@ -2,7 +2,7 @@
 
 **Status:** Proposed (2026-11-09, 사용자 결정 「Pinky 출발 Enter를 없애고 진짜 자동화처럼, 비상정지만 잘 보이게」). 최종 승인은 관제 담당(장원종)이 한다. 승인 전에는 「승인·관측·물리 검증 상세설계」의 사람 확인 규칙이 그대로다. 이 문서는 Rosy 코드·API·스키마·safety 경로를 바꾸지 않는다.
 
-**관련:** D-865(정책 승인) · D-797 §4·§5(실물 인계 장벽·`camera_item_pose`) · D-977(Proposed, 운영자 확인) · D-2 · Confluence SP 「승인·관측·물리 검증 상세설계 — 실행 허가와 업무 완료」(page 8585499) · Jira KAN-61
+**관련:** D-865(정책 승인) · D-797 §4·§5(실물 인계 장벽·`camera_item_pose`) · D-977(부분 Accepted, `device_trial` 팔 이송의 운영자 확인 `operator_attested`) · D-2 · Confluence SP 「승인·관측·물리 검증 상세설계 — 실행 허가와 업무 완료」(page 8585499) · Jira KAN-61
 
 ### Context
 
@@ -15,8 +15,8 @@
     3. 사람이 Enter를 누른다.
     4. 그 사람의 operator 로그인으로 `POST /api/fleet/robots/{id}/goal`을 보낸다.
     5. Ctrl+C를 누르면 `POST /api/fleet/robots/{id}/cancel`을 보낸다.
-- Rosy에는 판정 결과를 Fleet이 받는 계약이 없다. D-797 §4·§5의 카메라 증거는 아직 구현되지 않았고, D-977은 Proposed다.
-- D-865는 사람이 정한 범위 안에서 `one_person`(drive-only) Mission·Cell Job을 자동 승인하는 길을 열었다. 하지만 operator goal은 그 범위가 아니다. 또 D-865 §6은 자동 승인을 정책 principal로 기록하게 한다.
+- Rosy에는 판정 결과를 Fleet이 받는 계약이 없다. D-797 §4·§5의 카메라 증거는 아직 구현되지 않았다. D-977(부분 Accepted)의 `operator_attested`는 `device_trial` 팔 이송의 기명 운영자 확인 기록이라 Pinky 출발에는 쓰지 않는다.
+- D-865는 사람이 정한 범위 안에서 `one_person`(drive-only) Mission·Cell Job을 자동 승인하는 길을 열었다. 하지만 operator goal은 그 범위가 아니다. D-865 결정 1은 자동 승인의 주체를 Fleet 정책으로 두고 업무 앱이 자기 제안을 스스로 승인하지 못하게 한다. 결정 6은 자동 승인을 정책 principal로 기록하게 한다.
 - 사용자 결정(2026-11-09): 판정 성공 뒤 Pinky 출발에서 사람의 Enter를 없앤다. 출발은 자동으로 하고, 비상정지만 잘 보이게 한다. 최종 승인은 관제 담당이 한다.
 
 ### Alternatives
@@ -42,7 +42,7 @@
      - 주행 중 Ctrl+C는 Fleet cancel을 보낸다.
      - 관제 콘솔 「정지」와 로봇 전원은 언제나 쓸 수 있다.
      - 비상정지 안내는 세션 시작, 출발 경고, 주행 추적 때 늘 크게 보인다.
-4. **기록.** goal은 기존 operator goal 계약대로 세션을 연 operator 계정으로 Fleet에 남는다. 새 API·필드는 만들지 않는다. 이것은 D-865 §6(자동 승인을 정책 principal로 기록)과 다르다. 1차에만 둔 공백임을 여기 적는다. 판정 근거는 셀 쪽 `verdicts.jsonl`과 스크립트 로그에 남는다.
+4. **기록과 승인 주체.** goal은 기존 operator goal 계약대로 세션을 연 operator 계정으로 Fleet에 남는다. 새 API·필드는 만들지 않는다. 이것은 D-865와 두 가지가 다르다. 출발을 정하는 주체가 Fleet 정책이 아니라 셀 쪽 스크립트다(결정 1). 기록이 정책 principal이 아니라 operator다(결정 6). 둘 다 1차에만 둔 공백임을 여기 적는다. 판정 근거는 셀 쪽 `verdicts.jsonl`과 스크립트 로그에 남는다.
 5. **바꾸지 않는 것.** 다음은 그대로다.
    - Fleet admission·lease·stop latch·규칙집 law(FL-ESTOP·FL-HUMAN·FL-UNKNOWN 등)
    - CORE 안전 확인과 `/cmd_vel` 단독 발행(D-2)
