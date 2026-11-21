@@ -59,10 +59,59 @@ concerns: [learning, decision, control, safety, contracts, other]
 # Checked against .github/CODEOWNERS by test/architecture/test_capability_owners.py.
 capabilities:
   fleet: {epic: KAN-19, owners: [livsbittt]}
-  pinky: {epic: KAN-20, owners: [PURPLE-SY]}
-  omx: {epic: KAN-21, owners: [sajy0804, ddaokki]}
+  pinky: {epic: KAN-20, owners: [WINNAKEN]}
+  omx: {epic: KAN-21, owners: [ddaokki, livsbittt]}
   vision_ai: {epic: KAN-22, owners: [now2466]}
   platform: {epic: null, owners: []}
+
+# App view (2026-11-18 release split, step 1): every root also carries one
+# `app:`, the product app that owns it and whose publish evidence it belongs to.
+# Values are from `apps`; `core` is shared code and tooling (sep-r2 A/B). Like
+# `capability`, it changes no part, concern or import rule. `app_subtrees` carve
+# a folder inside one root out to another app (deploy holds every channel).
+# Each tracked file takes the app of its deepest root or subtree; files that no
+# root covers (repository root files, folder notes) are `core`.
+# `repo` (2026-11-19, D-1036 addendum 2) is what never ships and is no gate:
+# docs, root test/ infrastructure and app-ambiguous root tests, and operator-only
+# tools. It is never deployed and adds no app to a publish delta; shared runtime,
+# deploy, tools/release·packaging·sim and .github stay `core`.
+# 2026-11-19 (release-split-1118 panel): `tooling` is the landing and publish gate
+# (tools/harness·hooks, tools/land*·publish*·urgent_lane, test/test_land_*); like
+# `core` it keeps the whole-repo rule. `neutral` paths (`app_neutral`: folder
+# notes and ADRs) belong to no app and add none to a delta. An `app_subtrees` key
+# with `*` is an fnmatch pattern (longest key still wins): tools/sim/omx_* and
+# root test/test_omx_* are omx-cell work. Landing events record the apps
+# (tools/land_events.py) so a week of data can decide per-app parallel turns.
+# tools/harness/affected_repo.py app_of() reads all three; checked by
+# test/architecture/test_capability_owners.py.
+apps: [site-fleet, omx-cell, pinky, account, vision, learning, core, tooling, repo, neutral]
+# 2026-11-20 (bn-C rank 1): folder guides (AGENTS.md, README.md) and the API contract
+# version (only the OpenAPI description reads it; api_reserve bumps it from any app) are no app's work.
+# shortcut: contract_version.py is neutral while one API version covers every surface; drop it when versions split per surface (bn-C rank 3).
+app_neutral: ["**/logs.md", "**/index.md", "docs/adr/*", "**/AGENTS.md", "**/README.md",
+              "middleware/core/api/core_api_web/api/contract_version.py"]
+app_subtrees:
+  learning/envs/isaac/assets: omx-cell  # cell twin assets, co-edited with omx-cell (9 of 12 isaac commits in 7 days)
+  learning/envs/isaac/cell_model_inventory.yaml: omx-cell
+  learning/envs/isaac/cell_physics.yaml: omx-cell
+  tools/incident_*: site-fleet  # import rosy.decision (Fleet judgment)
+  tools/web_visible_roles.py: pinky  # boots only the Pinky CORE roots (middleware/core) over core contracts
+  tools/capture_surface_round.py: pinky  # same CORE-only boot; imports web_visible_roles
+  tools/drivable_branch_replay.py: vision  # only middleware/perception + integrations/perception (and core foundation)
+  tools/development_link.py: site-fleet  # sys.path = operations/fleet + core foundation; issues Fleet pairing and TLS material
+  tools/sim/omx_*: omx-cell
+  test/test_omx_*: omx-cell
+  tools/land*.py: tooling
+  tools/publish*.py: tooling
+  tools/urgent_lane.py: tooling
+  test/test_land_*: tooling
+  deploy/site: site-fleet
+  deploy/robot/omx: omx-cell
+  deploy/cell_pc: omx-cell
+  deploy/robot/pinky_pro: pinky
+  deploy/model_pc: learning
+  deploy/ai_pc: site-fleet  # deliberation, situation, operator broker: Fleet judgment
+  test/learning: learning
 
 roots:
   - path: learning/training/pinky
@@ -72,6 +121,7 @@ roots:
     import_prefix: []
     concern: learning
     capability: pinky
+    app: learning
     note: D-449 offline recorded velocity comparison; no runtime authority.
   - path: learning/curation/pinky
     part: learning
@@ -80,6 +130,7 @@ roots:
     import_prefix: []
     concern: learning
     capability: pinky
+    app: learning
     note: D-449 recorded Pinky source snapshots and Episode conversion; no control authority.
   - path: learning/registry/policy
     part: learning
@@ -88,6 +139,7 @@ roots:
     import_prefix: []
     concern: learning
     capability: vision_ai
+    app: learning
     note: D-449 policy artifact snapshots and transactional metadata ledger; no runtime authority.
   - path: learning/training/omx
     part: learning
@@ -96,6 +148,7 @@ roots:
     import_prefix: []
     concern: learning
     capability: omx
+    app: learning
     note: D-449 offline ACT study; no deployment or execution authority.
   - path: learning/training/world_model
     part: learning
@@ -104,6 +157,7 @@ roots:
     import_prefix: []
     concern: learning
     capability: vision_ai
+    app: learning
     note: D-782 M1 world-model training; no promotion, deployment or execution authority.
   - path: learning/evaluation/world_model
     part: learning
@@ -112,6 +166,7 @@ roots:
     import_prefix: []
     concern: learning
     capability: vision_ai
+    app: learning
     note: D-782 offline acceptance against hold and reach baselines; no promotion or admission.
   - path: contracts/learning
     part: contracts
@@ -120,6 +175,7 @@ roots:
     import_prefix: [rosy.contracts.learning]
     concern: contracts
     capability: platform
+    app: core
     note: D-449 draft artifact schemas; stdlib only, no runtime authority.
   # --- contracts -----------------------------------------------------------
   - path: contracts/foundation
@@ -130,6 +186,7 @@ roots:
     import_prefix: [core_common]
     concern: contracts
     capability: platform
+    app: core
   - path: contracts/ros_idl
     part: contracts
     d427_target: contracts/ros_idl
@@ -138,6 +195,7 @@ roots:
     import_prefix: [interfaces]
     concern: contracts
     capability: platform
+    app: core
   - path: contracts/skill
     part: contracts
     d427_target: contracts/skill
@@ -150,7 +208,8 @@ roots:
       (D-429 §4 rule 1 needs an .api prefix); contracts are importable by every part.
     concern: contracts
     capability: platform
-    reviewers: [sajy0804, ddaokki]
+    app: core
+    reviewers: [ddaokki, livsbittt]
 
   - path: contracts/motion
     part: contracts
@@ -159,7 +218,8 @@ roots:
     import_prefix: [rosy.contracts.motion]
     concern: contracts
     capability: platform
-    reviewers: [PURPLE-SY]
+    app: core
+    reviewers: [WINNAKEN]
     note: >-
       D-442(a) ROS-free Motion Intent and DeviceControlPort shapes. The Pinky B
       writer binding consumes GuardedMotion carrying BaseTwist; full producer admission and the
@@ -174,6 +234,8 @@ roots:
     import_prefix: [core]
     concern: control
     capability: platform
+    app: pinky
+    reviewers: [WINNAKEN]
   - path: middleware/drive/behaviors
     layout_target: middleware/drive/behaviors
     part: middleware
@@ -181,7 +243,8 @@ roots:
     wave: none
     concern: control
     capability: platform
-    reviewers: [PURPLE-SY]
+    app: pinky
+    reviewers: [WINNAKEN]
     import_prefix: [core_features.line_follow, core_features.docking, core_features.navigation, core_features.localization, core_features.swarm, core_features.road_behaviour, core_features.traffic_policy]
     source_packages:
       line_follow: core_features.line_follow
@@ -199,7 +262,8 @@ roots:
     wave: none
     concern: control
     capability: platform
-    reviewers: [PURPLE-SY]
+    app: pinky
+    reviewers: [WINNAKEN]
     import_prefix: [control.control_node, control.goal_node, control.wander_node, control.safety_node]
     source_packages: {"": control}
     note: D-649 legacy ROS adapters installed by control; final legacy writer stays excluded.
@@ -216,6 +280,8 @@ roots:
       core_features/preview: core_features.vision
     concern: control
     capability: platform
+    app: pinky
+    reviewers: [WINNAKEN]
   - path: middleware/core/services/core_features/safety_gate
     layout_target: middleware/core/services/core_features/safety_gate
     part: middleware
@@ -226,6 +292,8 @@ roots:
     note: D-430 §1 CORE Safety Guard (SAF-001/003/004/005/006, D-400 shadow); moves with CORE.
     concern: safety
     capability: platform
+    app: pinky
+    reviewers: [WINNAKEN]
   - path: middleware/core/services/core_features/action_rules
     layout_target: middleware/core/services/core_features/action_rules
     part: middleware
@@ -238,6 +306,8 @@ roots:
       Tagged so D-430 invariant 2 has a robot-side importer to check.
     concern: decision
     capability: platform
+    app: pinky
+    reviewers: [WINNAKEN]
   - path: middleware/core/events
     part: middleware
     d427_target: middleware/core/events
@@ -246,6 +316,8 @@ roots:
     import_prefix: [core_events]
     concern: control
     capability: platform
+    app: pinky
+    reviewers: [WINNAKEN]
   - path: middleware/core/api
     layout_target: middleware/core/api  # D-626 current layout; d427_target is the ownership ID
     part: middleware
@@ -256,6 +328,8 @@ roots:
     note: Pinky Device API web layer and host-agent client.
     concern: control
     capability: platform
+    app: pinky
+    reviewers: [WINNAKEN]
   - path: middleware/drive/planning/nav2
     layout_target: middleware/drive/planning/nav2
     part: middleware
@@ -265,7 +339,8 @@ roots:
     import_prefix: [navigation]
     concern: control
     capability: platform
-    reviewers: [PURPLE-SY]
+    app: pinky
+    reviewers: [WINNAKEN]
   - path: middleware/drive/planning/nav2/native_map
     layout_target: middleware/drive/planning/nav2/native_map
     part: middleware
@@ -273,7 +348,8 @@ roots:
     wave: "4c"
     concern: safety
     capability: platform
-    reviewers: [PURPLE-SY]
+    app: pinky
+    reviewers: [WINNAKEN]
     note: D-783 guarded native map producers, canonical identity, SDK/build and plugin boundary.
   - path: middleware/perception
     part: middleware
@@ -289,6 +365,7 @@ roots:
       Node composition, recorder compatibility and map assets stay in this package.
     concern: control
     capability: vision_ai
+    app: vision
   - path: middleware/drive
     part: middleware
     d427_target: middleware/control/drive
@@ -305,7 +382,8 @@ roots:
       tracking/wander: control.wander
     concern: control
     capability: platform
-    reviewers: [PURPLE-SY]
+    app: pinky
+    reviewers: [WINNAKEN]
     note: D-630 Drive algorithms; installed by the existing control distribution.
   - path: middleware/drive/motion_limits
     layout_target: middleware/drive/motion_limits
@@ -318,7 +396,8 @@ roots:
       adapter: control.safety
     concern: safety
     capability: platform
-    reviewers: [PURPLE-SY]
+    app: pinky
+    reviewers: [WINNAKEN]
     note: D-630 policy/clearance and existing sensor-only adapter; no new final writer.
   - path: middleware/drivers/imu_bno055
     part: middleware
@@ -327,6 +406,7 @@ roots:
     wave: "4c"
     concern: control
     capability: pinky
+    app: pinky
   - path: middleware/drivers/pinky_adc
     part: middleware
     d427_target: middleware/drivers/pinky_adc
@@ -334,6 +414,7 @@ roots:
     wave: "4c"
     concern: control
     capability: pinky
+    app: pinky
   - path: middleware/drivers/pinky_lamp
     part: middleware
     d427_target: middleware/drivers/pinky_lamp
@@ -341,6 +422,7 @@ roots:
     wave: "4c"
     concern: control
     capability: pinky
+    app: pinky
   - path: middleware/drivers/pinky_led
     part: middleware
     d427_target: middleware/drivers/pinky_led
@@ -349,6 +431,7 @@ roots:
     import_prefix: [led]
     concern: control
     capability: pinky
+    app: pinky
   - path: middleware/devices/pinky/bringup
     layout_target: middleware/devices/pinky/bringup
     part: middleware
@@ -358,6 +441,7 @@ roots:
     import_prefix: [bringup, rosylib]
     concern: control
     capability: pinky
+    app: pinky
   - path: middleware/devices/pinky/profile
     layout_target: middleware/devices/pinky/profile
     part: middleware
@@ -366,6 +450,7 @@ roots:
     wave: "4c"
     concern: control
     capability: pinky
+    app: pinky
   - path: middleware/devices/rasptank/profile
     layout_target: middleware/devices/rasptank/profile
     part: middleware
@@ -373,6 +458,7 @@ roots:
     wave: "none"
     concern: control
     capability: platform
+    app: core
   - path: middleware/devices/omx/adapter
     layout_target: middleware/devices/omx/adapter
     part: middleware
@@ -385,6 +471,7 @@ roots:
       lives in learning/curation/omx and consumes contracts/learning validation.
     concern: control
     capability: omx
+    app: omx-cell
   - path: middleware/devices/omx/profile
     layout_target: middleware/devices/omx/profile
     part: middleware
@@ -394,6 +481,7 @@ roots:
     note: OMX composition config the adapter validates, not an installation pin (profiles/).
     concern: control
     capability: omx
+    app: omx-cell
   - path: middleware/devices/pinky/description
     layout_target: middleware/devices/pinky/description
     part: middleware
@@ -403,6 +491,7 @@ roots:
     note: Pinky URDF used by both the real robot and Gazebo; could also be integrations/robots/pinky.
     concern: control
     capability: pinky
+    app: pinky
   - path: middleware/devices/omx/agent
     layout_target: middleware/devices/omx/agent
     part: middleware
@@ -413,6 +502,7 @@ roots:
     note: OMX cell local Action owner composition (device side of the D-401 cell).
     concern: control
     capability: omx
+    app: omx-cell
   - path: middleware/skills/api
     part: middleware
     d427_target: middleware/skills/api
@@ -421,7 +511,8 @@ roots:
     import_prefix: [rosy.skills.api]
     concern: control
     capability: platform
-    reviewers: [sajy0804, ddaokki]
+    app: core
+    reviewers: [ddaokki, livsbittt]
     api: true
   - path: middleware/skills/manipulation
     part: middleware
@@ -431,6 +522,7 @@ roots:
     import_prefix: [rosy.skills.manipulation]
     concern: control
     capability: omx
+    app: omx-cell
   - path: operations/site_execution
     layout_target: operations/site_execution
     part: operations
@@ -442,6 +534,7 @@ roots:
       their own. Goes with api/site (3a); local became rosy-execution-local in 2c.
     concern: other
     capability: fleet
+    app: site-fleet
   - path: middleware/robot_execution/local
     layout_target: middleware/robot_execution/local
     part: middleware
@@ -454,7 +547,8 @@ roots:
       unchanged. rosy-execution no longer packages it.
     concern: control
     capability: platform
-    reviewers: [sajy0804, ddaokki]
+    app: omx-cell
+    reviewers: [ddaokki, livsbittt]
   - path: operations/site_execution/src/rosy/execution/api
     layout_target: operations/site_execution/src/rosy/execution/api
     part: operations
@@ -467,6 +561,7 @@ roots:
       placed with its site producer. Re-decide when execution splits in step B.
     concern: contracts
     capability: fleet
+    app: site-fleet
   - path: operations/site_execution/src/rosy/execution/site
     layout_target: operations/site_execution/src/rosy/execution/site
     part: operations
@@ -477,6 +572,7 @@ roots:
     note: D-657 pure goal verification and full progress projection; helpers import independently, wire schemas load on projection calls; Fleet retains ledgers, producer authentication, claim/fence and device transport.
     concern: other
     capability: fleet
+    app: site-fleet
   - path: middleware/robot_ui/robot
     layout_target: middleware/robot_ui/robot
     part: middleware
@@ -486,6 +582,7 @@ roots:
     note: Robot dashboard screens served by core_api_web on the device.
     concern: other
     capability: pinky
+    app: pinky
   - path: middleware/robot_ui/pilot
     layout_target: middleware/robot_ui/pilot
     part: middleware
@@ -494,6 +591,7 @@ roots:
     wave: "4b"
     concern: other
     capability: pinky
+    app: pinky
   - path: middleware/robot_ui/pilot/android
     layout_target: middleware/robot_ui/pilot/android
     part: middleware
@@ -503,6 +601,7 @@ roots:
     note: D-432 native discovery shell reuses the CORE-served Pilot UI; no command authority.
     concern: other
     capability: pinky
+    app: pinky
   - path: middleware/robot_ui/face
     layout_target: middleware/robot_ui/face
     part: middleware
@@ -512,6 +611,7 @@ roots:
     import_prefix: [emotion]
     concern: other
     capability: pinky
+    app: pinky
   # D-429 §2: site devices (signal, dock) are operations-owned, listed here so the
   # firmware entries stay together.
   - path: operations/site_devices/dock
@@ -524,6 +624,7 @@ roots:
       polling the dock /status directly (core_features/docking stays middleware).
     concern: control
     capability: fleet
+    app: site-fleet
   - path: operations/site_devices/dock/firmware
     part: operations
     d427_target: operations/site_devices/dock/firmware
@@ -532,6 +633,7 @@ roots:
     note: D-430 §1 dock firmware owns the limit-switch interlock and 0 V boot (layer 2).
     concern: safety
     capability: fleet
+    app: site-fleet
   - path: operations/site_devices/signal
     part: operations
     d427_target: operations/site_devices/signal
@@ -542,6 +644,7 @@ roots:
       imports. Fleet stays the only command path and the signal sequence owner (D-337 §2).
     concern: control
     capability: fleet
+    app: site-fleet
   - path: operations/site_devices/signal/firmware
     part: operations
     d427_target: operations/site_devices/signal/firmware
@@ -550,6 +653,7 @@ roots:
     note: D-430 §1 signal firmware owns the boot and supervision-loss failsafe (layer 2).
     concern: safety
     capability: fleet
+    app: site-fleet
   - path: operations/signal_observation
     layout_target: operations/signal_observation
     part: operations
@@ -561,6 +665,7 @@ roots:
       Target is D-429's example; the run host stays undecided (D-163).
     concern: other
     capability: vision_ai
+    app: vision
 
   # --- operations: Fleet, world, processes, vision, Console/Cam -------------
   - path: operations/fleet
@@ -580,6 +685,7 @@ roots:
       fleet/server/trips: fleet.server
       fleet/server/trip_checks: fleet.server
       fleet/server/trip_progress: fleet.server
+      fleet/server/tracking: fleet.server
       fleet/server/evidence: fleet.server
       fleet/server/sitemap: fleet.server
       fleet/server/pose: fleet.server
@@ -587,12 +693,14 @@ roots:
       fleet/server/rightofway: fleet.server
     concern: decision
     capability: fleet
+    app: site-fleet
   - path: operations/fleet/fleet/swarm/api
     part: operations
     d427_target: operations/fleet/fleet/swarm/api
     wave: none
     concern: contracts
     capability: fleet
+    app: site-fleet
     api: true
     import_prefix: [fleet.swarm.api]
     source_packages: {"": fleet.swarm.api}
@@ -606,6 +714,7 @@ roots:
     source_packages: {"": fleet.observe}
     concern: other
     capability: fleet
+    app: site-fleet
     note: D-699 credential-free CORE event/observation journals in the same Fleet distribution; server aliases and SQLite policy stay compatible.
   - path: operations/decision
     part: operations
@@ -617,6 +726,7 @@ roots:
     note: D-637 canonical Decision source; installed by Fleet. D-657 ledger-bound tool dispatch is fleet.server.model_feedback_dispatch, not Decision.
     concern: decision
     capability: fleet
+    app: site-fleet
   - path: applications/fleet/web
     layout_target: applications/fleet/web
     part: operations
@@ -628,6 +738,7 @@ roots:
     note: D-637 Console source; Fleet installs the existing fleet/server/web resources.
     concern: other
     capability: fleet
+    app: site-fleet
   - path: applications/fleet/gateway
     layout_target: applications/fleet/gateway
     part: operations
@@ -637,6 +748,7 @@ roots:
     import_prefix: [rosy_gateway]
     concern: other
     capability: fleet
+    app: site-fleet
   - path: applications/fleet/dev
     layout_target: applications/fleet/dev
     part: tools
@@ -644,6 +756,7 @@ roots:
     wave: none
     concern: other
     capability: fleet
+    app: site-fleet
     note: D-830 loopback frontend development host; never installed in Fleet or device payloads.
   - path: applications/fleet/test
     layout_target: applications/fleet/test
@@ -652,6 +765,7 @@ roots:
     wave: none
     concern: other
     capability: fleet
+    app: site-fleet
   - path: operations/site_ui/media
     layout_target: operations/site_ui/media
     part: operations
@@ -662,6 +776,7 @@ roots:
     note: D-789 standalone media authorization and supervision; never Fleet video relay or robot command authority.
     concern: other
     capability: platform
+    app: site-fleet
   - path: middleware/media
     layout_target: middleware/media
     part: middleware
@@ -672,6 +787,7 @@ roots:
     note: D-791 optional native media process, no camera ownership or robot command authority.
     concern: other
     capability: platform
+    app: core
   - path: operations/world
     part: operations
     d427_target: operations/world
@@ -680,6 +796,7 @@ roots:
     import_prefix: [rosy.world]
     concern: other
     capability: fleet
+    app: site-fleet
   - path: operations/account
     layout_target: operations/account
     part: operations
@@ -690,6 +807,17 @@ roots:
     note: D-962 independent Account identity, session, grant and revocation authority. No Fleet ledger or device command authority.
     concern: other
     capability: platform
+    app: account
+  - path: operations/notifications
+    layout_target: operations/notifications
+    part: operations
+    d427_target: operations/notifications
+    wave: none
+    import_prefix: [rosy.notifications]
+    note: D-998 pre-cutover delivery journal and fixed-channel transport; producers retain business outboxes and last-moment validity. No deployed service or device authority.
+    concern: other
+    capability: platform
+    app: site-fleet
   - path: operations/monitoring
     layout_target: operations/monitoring
     part: operations
@@ -699,6 +827,7 @@ roots:
     note: D-876 independent read-only collector, scoped API and POSIX launcher; UI source belongs to applications/monitoring. No Fleet/CORE command or host repair authority.
     concern: other
     capability: fleet
+    app: site-fleet
   - path: applications/monitoring
     layout_target: applications/monitoring
     part: operations
@@ -708,6 +837,7 @@ roots:
     note: D-876 independent Monitoring application boundary and backend browser contracts; visual UI acceptance follows separately. Static artifacts consume canonical shared web assets.
     concern: other
     capability: fleet
+    app: site-fleet
   - path: applications/calibration
     layout_target: applications/calibration
     part: operations
@@ -717,6 +847,7 @@ roots:
     note: D-951 ROSY Calibration application boundary; the calibration engine stays in deploy/robot/omx cell tools and arm motion stays under D-911.
     concern: other
     capability: omx
+    app: omx-cell
   - path: operations/processes/palletizing
     part: operations
     d427_target: operations/processes/palletizing
@@ -725,6 +856,7 @@ roots:
     import_prefix: [rosy.processes.palletizing]
     concern: other
     capability: omx
+    app: omx-cell
   - path: operations/processes/cell
     part: operations
     d427_target: operations/processes/cell
@@ -733,6 +865,7 @@ roots:
     import_prefix: [rosy_cell]
     concern: other
     capability: omx
+    app: omx-cell
   - path: operations/prediction
     part: operations
     d427_target: operations/prediction
@@ -740,6 +873,7 @@ roots:
     import_prefix: []
     concern: other
     capability: fleet
+    app: site-fleet
     note: D-782 pre-execution checker and shadow recorder; predictions support REJECT/HOLD only and are not wired to admission or an owner.
   - path: operations/situation
     part: operations
@@ -748,6 +882,7 @@ roots:
     import_prefix: [rosy_situation]
     concern: other
     capability: fleet
+    app: site-fleet
     note: >-
       D-577 AI PC situation service; reads Fleet, posts facts and existing advisory proposals.
       D-652 pure necessity assessment is shared with Fleet through three static holder files;
@@ -761,6 +896,7 @@ roots:
     import_prefix: [rosy_vision]
     concern: other
     capability: vision_ai
+    app: vision
   - path: operations/site_ui/cam
     layout_target: operations/site_ui/cam
     part: operations
@@ -769,6 +905,7 @@ roots:
     wave: "3b"
     concern: other
     capability: vision_ai
+    app: vision
   - path: operations/apps/games
     part: operations
     d427_target: operations/apps/games
@@ -778,6 +915,7 @@ roots:
     note: Laptop game host (D-90) with an overhead camera; a site app, not a process.
     concern: other
     capability: pinky
+    app: pinky
 
   # --- learning -------------------------------------------------------------
   - path: learning/training/perception
@@ -788,6 +926,7 @@ roots:
     note: D-637 trainer source only; data, registry, replay and CLI have explicit owners below.
     concern: learning
     capability: vision_ai
+    app: learning
   - path: learning/curation/perception
     part: learning
     d427_target: learning/curation/perception
@@ -795,6 +934,7 @@ roots:
     wave: "1"
     concern: learning
     capability: vision_ai
+    app: learning
   - path: learning/registry/perception
     part: learning
     d427_target: learning/registry/perception
@@ -802,6 +942,7 @@ roots:
     wave: "1"
     concern: learning
     capability: vision_ai
+    app: learning
   - path: learning/evaluation/perception
     part: learning
     d427_target: learning/evaluation/perception
@@ -809,12 +950,14 @@ roots:
     wave: "1"
     concern: learning
     capability: vision_ai
+    app: learning
   - path: learning/evaluation/decision
     part: learning
     d427_target: learning/evaluation/decision
     wave: none
     concern: learning
     capability: vision_ai
+    app: learning
     note: D-697 host-only independent operational evidence comparison; no runtime imports or admission.
   - path: tools/perception
     part: tools
@@ -822,6 +965,7 @@ roots:
     wave: none
     concern: other
     capability: vision_ai
+    app: vision
     note: D-637 CLI orchestration of curation, training, evaluation and registry.
   - path: tools/perception_prototype
     part: tools
@@ -831,6 +975,7 @@ roots:
     note: Camera-calibration and real-run prototypes, not part of the learning loop.
     concern: other
     capability: vision_ai
+    app: vision
   - path: learning/envs/isaac
     part: learning
     d427_target: learning/envs/isaac
@@ -840,6 +985,7 @@ roots:
     note: Isaac assets and scripts (D-322 holds Isaac Lab training); could also be integrations/simulation/isaac.
     concern: learning
     capability: omx
+    app: learning
   - path: learning/curation/omx
     part: learning
     d427_target: learning/curation/omx
@@ -850,6 +996,7 @@ roots:
       OMX body validation belongs to contracts/learning; no middleware import.
     concern: learning
     capability: omx
+    app: learning
   - path: data
     part: learning
     d427_target: data
@@ -857,6 +1004,7 @@ roots:
     note: Teleop recordings and the drive data drop folder; stays in place (D-427 plan Q3).
     concern: learning
     capability: platform
+    app: learning
 
   # --- integrations ---------------------------------------------------------
   - path: integrations/messaging/discord
@@ -869,6 +1017,7 @@ roots:
     note: D-671 pure mention envelope and signature transport, installed by Fleet; no runtime service or device authority.
     concern: other
     capability: fleet
+    app: site-fleet
   - path: integrations/perception
     part: integrations
     integration: perception
@@ -881,6 +1030,7 @@ roots:
       tools replay the robot's exact perception without importing middleware; colcon-installed beside control.
     concern: control
     capability: vision_ai
+    app: vision
   - path: integrations/robots/omx
     part: integrations
     integration: robots
@@ -889,6 +1039,7 @@ roots:
     import_prefix: [rosy.integrations.robots.omx, lerobot_robot_rosy_omx]
     concern: control
     capability: omx
+    app: omx-cell
   - path: integrations/simulation/gazebo
     part: integrations
     integration: simulation
@@ -898,6 +1049,7 @@ roots:
     note: Worlds, models, plugins and Gazebo params; launch/ and scripts/ are mapped on their own.
     concern: other
     capability: platform
+    app: learning
   - path: integrations/simulation/gazebo/launch
     part: middleware
     d427_target: middleware/apps/device/sim
@@ -907,6 +1059,7 @@ roots:
     note: Launch files start the sim device owner on the same middleware pipeline (D-427 §5).
     concern: control
     capability: platform
+    app: learning
   # Same target as the tools/sim root below: when the gz_sim split lands, the
   # scripts move into tools/sim and this root is removed (not given a path).
   - path: integrations/simulation/gazebo/scripts
@@ -918,6 +1071,7 @@ roots:
     note: Sim benches, acceptance harnesses and world/map converters (swarm_bench drives Fleet).
     concern: other
     capability: platform
+    app: learning
 
   # --- shared web -----------------------------------------------------------
   - path: shared/web
@@ -927,6 +1081,7 @@ roots:
     wave: "4b"
     concern: other
     capability: platform
+    app: core
 
   # --- shared android (D-939) -----------------------------------------------
   - path: shared/android
@@ -935,7 +1090,8 @@ roots:
     wave: none
     concern: other
     capability: platform
-    reviewers: [PURPLE-SY]
+    app: core
+    reviewers: [WINNAKEN]
 
   # --- top-level non-part roots ----------------------------------------------
   - path: profiles
@@ -944,12 +1100,14 @@ roots:
     wave: none
     concern: other
     capability: platform
+    app: core
   - path: deploy
     part: deploy
     d427_target: deploy
     wave: none
     concern: other
     capability: platform
+    app: core
   - path: tools
     part: tools
     d427_target: tools
@@ -957,12 +1115,14 @@ roots:
     note: Loose scripts directly in tools/ only; every tools/<subfolder> needs its own root.
     concern: other
     capability: platform
+    app: core
   - path: tools/packaging
     part: tools
     d427_target: tools/packaging
     wave: none
     concern: other
     capability: platform
+    app: core
     note: D-652 build-time Fleet source composition and self-contained sdist support; excluded from runtime wheels and images.
   - path: tools/validation
     part: tools
@@ -971,6 +1131,7 @@ roots:
     note: D-426 Fleet-Gazebo conformance runner (preflight, run planning); host-side only, never installed on a robot.
     concern: other
     capability: platform
+    app: repo
   - path: tools/calibration
     part: tools
     d427_target: tools/calibration
@@ -978,7 +1139,8 @@ roots:
     note: Offline per-robot calibration fit and store CLI (never run on a robot).
     concern: other
     capability: platform
-    reviewers: [sajy0804, ddaokki]
+    app: repo
+    reviewers: [ddaokki, livsbittt]
   - path: tools/capture
     part: tools
     d427_target: tools/capture
@@ -986,6 +1148,7 @@ roots:
     note: Supervised edge-capture drives over the CORE API (D-379 recording, advisory D-424 body check); operator PC only.
     concern: other
     capability: platform
+    app: repo
   - path: tools/device_test
     part: tools
     d427_target: tools/device_test
@@ -993,6 +1156,7 @@ roots:
     note: D-512 agent-run device test (camera preflight, temporary CORE overlay with readback and restore, recording, status/events JSONL); operator PC only.
     concern: other
     capability: platform
+    app: repo
   - path: tools/device_twin
     part: tools
     d427_target: tools/device_twin
@@ -1000,24 +1164,36 @@ roots:
     note: D-412 device twin test tool; not shipped.
     concern: other
     capability: platform
+    app: repo
   - path: tools/harness
     part: tools
     d427_target: tools/harness
     wave: none
     concern: other
     capability: platform
+    app: tooling
   - path: tools/hooks
     part: tools
     d427_target: tools/hooks
     wave: none
     concern: other
     capability: platform
+    app: tooling
   - path: tools/icons
     part: tools
     d427_target: tools/icons
     wave: none
     concern: other
     capability: platform
+    app: repo
+  - path: tools/ops
+    part: tools
+    d427_target: tools/ops
+    wave: none
+    note: Host-maintenance stage scripts run by people on the lab PCs (D-1011 arm-cell rename, dry-run first); never shipped.
+    concern: other
+    capability: platform
+    app: repo
   - path: tools/remote
     part: tools
     d427_target: tools/remote
@@ -1025,12 +1201,14 @@ roots:
     note: remote_pytest.py runs pytest on the model/AI/site PC by headroom (D-568); not shipped.
     concern: other
     capability: platform
+    app: repo
   - path: tools/release
     part: tools
     d427_target: tools/release
     wave: none
     concern: other
     capability: platform
+    app: core
   - path: tools/sim
     part: tools
     d427_target: tools/sim
@@ -1038,6 +1216,7 @@ roots:
     note: Sim benches and scenario scripts.
     concern: other
     capability: platform
+    app: core
   - path: tools/ssh
     part: tools
     d427_target: tools/ssh
@@ -1045,6 +1224,7 @@ roots:
     note: D-418 operator SSH enrollment and team-key share CLIs (run on the operator PC); not shipped.
     concern: other
     capability: platform
+    app: repo
   - path: .github
     part: tools
     d427_target: .github
@@ -1052,6 +1232,7 @@ roots:
     note: CI workflows.
     concern: other
     capability: platform
+    app: core
   - path: .claude
     part: tools
     d427_target: .claude
@@ -1059,18 +1240,21 @@ roots:
     note: Project agent skills and settings.
     concern: other
     capability: platform
+    app: repo
   - path: test
     part: test
     d427_target: test
     wave: none
     concern: other
     capability: platform
+    app: repo
   - path: test/flaky_quarantine.txt
     part: test
     d427_target: test/flaky_quarantine.txt
     wave: none
     concern: safety
     capability: platform
+    app: core
     note: D-762 stage 1. A listed failure passes after one rerun, so adding an id needs a Safety-Review trailer.
   - path: docs
     part: docs
@@ -1078,6 +1262,7 @@ roots:
     wave: none
     concern: other
     capability: platform
+    app: repo
 
 # D-430 §1: safety files inside mixed folders, tagged per file so no folder is
 # split. A mixed file is safety as a whole (§5 change control); `concern: safety`
@@ -1125,6 +1310,7 @@ safety_modules:
   - middleware/core/gateway/core/bridge/odometry.py
   - middleware/core/api/core_api_web/api/v1/station_docking.py  # D-772 authenticated session handover
   - middleware/drive/behaviors/docking/manager.py  # D-772 native admission and no-motion binding fence
+  - middleware/drive/behaviors/docking/manager_helpers.py  # split from manager.py by 93461496c6 (D-430 panel 2026-11-13)
   - middleware/drive/behaviors/docking/admission.py
   - middleware/drive/behaviors/docking/agent.py
   - middleware/drive/behaviors/docking/native_status.py
@@ -1173,11 +1359,13 @@ safety_modules:
   - operations/overhead/rosy_vision/station_installation.py
   - operations/overhead/rosy_vision/station_vision.py
   - operations/overhead/rosy_vision/ingest.py
+  - operations/overhead/rosy_vision/ingest_helpers.py  # split from ingest.py by 93461496c6 (D-430 panel 2026-11-13)
   - middleware/drive/behaviors/line_follow/body_stop.py
   - middleware/drive/behaviors/line_follow/clearance.py
   - middleware/drive/behaviors/line_follow/authority.py  # D-517/D-760 movement authority under the trip lease
   - middleware/core/gateway/core/trip_lease.py  # D-541/D-760 trip lease ends Fleet-started motion
   - middleware/drive/behaviors/localization/rotate_to.py  # D-603 bounded in-place turn
+  - middleware/drive/behaviors/localization/repark.py  # D-1051 bounded fine re-park from rotate_to/nudge missions
   - middleware/drive/behaviors/localization/assist.py  # D-395 effective map-frame autonomy loss
   - middleware/core/api/core_api_web/api/v1/safety.py
   - contracts/foundation/core_common/robot_body.py
@@ -1204,16 +1392,81 @@ safety_modules:
   - operations/fleet/fleet/server/cancel_all_store.py
   - operations/fleet/fleet/server/local_stop_transport.py
   - operations/fleet/fleet/server/ledger/task_dispatch_routes.py
+  - operations/fleet/fleet/server/ledger/berth_parking_routes.py  # road-nav2/berth-park motion moved here by 973faf9de9 (D-430 panel 2026-11-13)
+  - operations/fleet/fleet/server/ledger/berth_parking_helpers.py  # physical berth-park teleop and Fleet pin (D-430 panel 2026-11-13)
+  - operations/fleet/fleet/server/ledger/berth_core_dock.py  # berth-park core_line: Fleet's POST /docking/dock and its cancel on Fleet's own deadline are a motion command and a stop path, like the two files above (D-430 §1); imports stdlib only
+  - operations/fleet/fleet/server/ledger/task_dispatch_helpers.py  # site->robot goal frame for road-nav2/berth-park (D-430 panel 2026-11-13)
   - operations/fleet/fleet/server/auth/owner_recovery_routes.py
+  - operations/fleet/fleet/server/auth/policy_approval.py  # D-1024 3 learned-policy approval window and lease issuer
+  - operations/fleet/fleet/server/auth/policy_approval_routes.py  # D-1024 3 named-operator approval routes
+  - operations/fleet/fleet/server/auth/policy_delivery.py  # D-1024 3 CORE lease/hold delivery port and ticker
+  - middleware/robot_execution/local/src/rosy/execution/local/policy_lease_push.py  # D-1024 3 device pushed-lease receiver
+  - integrations/robots/omx/src/rosy/integrations/robots/omx/policy_run.py  # D-1024 4 execute/shadow run loop: limit gate, pin, bind
+  - integrations/robots/omx/src/rosy/integrations/robots/omx/core_arm_client.py  # D-800 CORE arm HTTP client: SIM-only gate, observe-only
+  - integrations/robots/omx/src/rosy/integrations/robots/omx/site_shadow.py  # D-1024 1 L2 real-arm shadow: read-only Fleet allow-list, no submit
   - operations/fleet/fleet/server/console/console.py
   - operations/fleet/fleet/server/console/observe.py  # D-430 admission observation extracted from console
   - operations/fleet/fleet/server/console/goal_admission.py  # D-430 pure goal-admission hold shapes (console helper)
   - operations/fleet/fleet/server/console/degraded_reroute.py  # ADR-1000 MSN-004 stop-then-reroute of degraded robots (console helper)
   - operations/fleet/fleet/server/console/estop_fanout.py  # whole-site E-stop delivery: concurrent, short re-sends, formation release beside it (console helper)
   - operations/fleet/fleet/server/console/traffic_arbitration.py  # D-766 console.py split 2026-11-01: route claims, yield, localization holds, cancel (FleetConsole mixin)
+  - operations/fleet/fleet/server/console/traffic_arbitration_helpers.py  # D-766 traffic_arbitration.py split: state remember, snapshot traffic release, localization holds
   - operations/fleet/fleet/server/console/formation_control.py  # D-766 console.py split 2026-11-01: formation session, follower set, leader hand-off (FleetConsole mixin)
   - operations/fleet/fleet/server/goal_lease.py
   - operations/fleet/fleet/server/tether_watch.py
+
+# D-430 §5 Safety-Review trailer only (2026-11-20, after #292 landed untrailered): files that move an OMX arm or
+# filter that decision. No anchor or import invariant applies (chunk_runner imports lerobot); see safety_review.py.
+safety_review_paths:
+  - deploy/robot/omx/chunk_runner.py
+  - deploy/robot/omx/chunk_runner_commands.py
+  - deploy/robot/omx/chunk_runner_guards.py
+  - deploy/robot/omx/chunk_runner_run.py
+  - deploy/robot/omx/chunk_runner_settle.py
+  - deploy/robot/omx/guarded_device.py
+  - deploy/robot/omx/guarded_native.py
+  - deploy/robot/omx/guarded_native_effort.py
+  - deploy/robot/omx/joint_push.py
+  - deploy/robot/omx/session_caps.py
+  - deploy/robot/omx/commissioning_limits.py
+  - deploy/robot/omx/record_session.py
+  - deploy/robot/omx/record_session_helpers.py
+  - deploy/robot/omx/cell_auto_safety.py
+  - deploy/robot/omx/cell_transfer.py
+  - deploy/robot/omx/cell_envelope.py
+  - deploy/robot/omx/cell_zones.py
+  - deploy/robot/omx/cell_space.py
+  - deploy/robot/omx/cell_corridor.py
+  - deploy/robot/omx/cell_unwedge.py
+  - deploy/robot/omx/cell_auto_fold.py
+  - deploy/robot/omx/cell_remap_jaws.py
+  - deploy/robot/omx/cell_task_worker.py
+  - deploy/robot/omx/cell_task_exec.py
+  - deploy/robot/omx/cell_task_live_executor.py
+  - deploy/robot/omx/omx_incident.py
+  - deploy/robot/omx/omx_incident_auto.py
+  - deploy/robot/omx/cell_auto_pick.py
+  - deploy/robot/omx/cell_return_held.py
+  - deploy/robot/omx/cell_cycle.py
+  - deploy/robot/omx/cell_two_arm.py
+  - deploy/robot/omx/cell_pipeline.py
+  - deploy/robot/omx/cell_pipeline_stages.py
+  - deploy/robot/omx/cell_pipeline_io.py
+  - deploy/robot/omx/hardware_owner_goals.py
+  - deploy/robot/omx/cell_policy_drive.py
+  - deploy/robot/omx/cell_stack_guard.py
+  - deploy/robot/omx/cell_arm_lease.py
+  - deploy/robot/omx/commissioning_stop.py
+  - deploy/robot/omx/cell_push.py
+  - deploy/robot/omx/cell_pivot.py
+  - deploy/robot/omx/cell_step.py
+  - deploy/robot/omx/cell_z_shuttle.py
+  - deploy/robot/omx/cell_auto_carry.py
+  - deploy/robot/omx/cell_auto_pick_plan.py
+  - deploy/robot/omx/cell_executor.py
+  - middleware/devices/omx/adapter/omx_adapter/chunk_library.py  # park_path, transit_path
+  - tools/harness/safety_review.py  # the check itself
+  - tools/harness/safety_review_exempt.json
 
 # D-430 §1 drift anchors and §3 public entry points. `symbol` is the dotted module
 # path plus the (possibly nested) definition; each must resolve to a safety file.
@@ -1230,6 +1483,7 @@ safety_anchors:
   - {symbol: fleet.server.degraded_reroute.reroute_degraded}  # ADR-1000 MSN-004 stop-then-reroute (console helper)
   - {symbol: fleet.server.estop_fanout.stop_robots}  # E-stop delivery to every robot (console helper)
   - {symbol: fleet.server.traffic_arbitration.TrafficArbitration}  # moved from console.py: yield/hold/cancel (FleetConsole mixin)
+  - {symbol: fleet.server.traffic_arbitration_helpers.run_snapshot_traffic}  # traffic_arbitration helper: snapshot release and localization hold
   - {symbol: fleet.server.formation_control.FormationControl}  # moved from console.py: formation session (FleetConsole mixin)
   - {symbol: fleet.server.estop_fanout.deliver}  # one robot's E-stop with short re-sends (console helper)
   - {symbol: fleet.swarm.session_lifecycle.FormationLifecycle, public: true}
@@ -1274,6 +1528,7 @@ safety_anchors:
   - {symbol: core_features.state.manager.StateManager, public: true}  # Existing CORE DI import; receipt remains private.
   - {symbol: core_api_web.api.v1.station_docking.station_dock}
   - {symbol: core_features.docking.manager.DockingManager}
+  - {symbol: core_features.docking.manager_helpers.DockingPhasesMixin}  # docking phases split from manager.py (93461496c6)
   - {symbol: core_features.docking.admission.dock_target}
   - {symbol: core_features.docking.agent.DockAgent}
   - {symbol: core_features.docking.native_status.readback}
@@ -1338,6 +1593,7 @@ safety_anchors:
   - {symbol: rosy_vision.ingest.IngestServer._send_demand}
   - {symbol: rosy_vision.ingest.IngestServer.stop_measurements}
   - {symbol: rosy_vision.ingest.IngestServer._preview_response}
+  - {symbol: rosy_vision.ingest_helpers._preview_response}  # split from ingest.py (93461496c6)
   - {symbol: rosy.execution.local.omx_policy.OwnerPolicySession}
   - {symbol: rosy.execution.local.core_arm_policy.CoreArmPolicyPort}
   - {symbol: rosy.execution.local.policy_lease.MAX_LEASE_DURATION_NS}
@@ -1364,6 +1620,7 @@ safety_anchors:
   - {symbol: core.trip_lease.TripLeaseManager.expire_due}  # D-541/D-760 lease expiry ends Fleet-started motion
   - {symbol: core_features.localization.rotate_to.rotate_goal}
   - {symbol: core_features.localization.rotate_to.turn_rate}
+  - {symbol: core_features.localization.repark.plan_repark}
   - {symbol: core_features.localization.assist.LocalizationAssist}
   - {symbol: core_api_web.api.v1.safety.safety_release}
   - {symbol: core_api_web.api.v1.safety.safety_limits}
@@ -1416,9 +1673,24 @@ safety_anchors:
   - {symbol: fleet.server.cancel_all_store.matching_tag, public: true}
   - {symbol: fleet.server.local_stop_transport.UnixLocalStopTransport, public: true}
   - {symbol: fleet.server.console.FleetConsole.estop_all, public: true}
+  - {symbol: fleet.server.berth_parking_routes.install_berth_parking_routes, public: true}  # road-nav2 / berth-park motion routes (973faf9de9)
+  - {symbol: fleet.server.berth_core_dock.execute_core_line_dock}  # berth-park core_line: dock command to CORE and the cancel on Fleet's deadline
+  - {symbol: fleet.server.berth_parking_helpers.BERTH_SUCCESS_REASONS}  # only measured stop-face endings count as parked
+  - {symbol: fleet.server.berth_parking_helpers.BAY_DOCK_SPECS, public: true}
+  - {symbol: fleet.server.berth_parking_helpers._execute_physical_berth_park, public: true}
+  - {symbol: fleet.server.berth_parking_helpers._pin_robot_on_fleet, public: true}
+  - {symbol: fleet.server.task_dispatch_helpers.compute_road_plan}  # refuses without measured site and robot poses
   - {symbol: fleet.server.goal_lease.GoalLeases}  # D-550 10 goal lease (Safety-Review)
   - {symbol: fleet.server.task_dispatch_routes.install_task_dispatch_routes.dispatch_rearm, public: true}
   - {symbol: fleet.server.task_dispatch_routes.execute_local_fleet_stop, public: true}
   - {symbol: fleet.server.owner_recovery_routes.install_owner_recovery_routes.recover_owner, public: true}
+  - {symbol: fleet.server.policy_approval.PolicyApprovals.tick}  # D-1024 3 lease issue only inside the window
+  - {symbol: fleet.server.policy_approval.PolicyApprovals.tick_all}  # D-1024 3 ticker hook; no lease without a delivery port
+  - {symbol: fleet.server.policy_delivery.CoreLeaseDelivery}  # D-1024 3 any non-accepted delivery is a failed delivery
+  - {symbol: rosy.execution.local.policy_lease_push.PushLeaseReceiver}  # D-1024 3 any refusal latches HOLD
+  - {symbol: rosy.integrations.robots.omx.policy_run.execute}  # D-1024 4 limit gate before submit
+  - {symbol: rosy.integrations.robots.omx.core_arm_client.CoreArmClient}  # D-800 SIM-only gate, observe-only
+  - {symbol: rosy.integrations.robots.omx.site_shadow.SiteReader}  # D-1024 1 read-only allow-list of the real-arm shadow
+  - {symbol: fleet.server.policy_approval_routes.install_policy_approval_routes.approve_policy_approval, public: true}
   - {symbol: fleet.server.tether_watch.TetherWatch, public: true}
   - {symbol: fleet.server.tether_watch.map_pose, public: true}

@@ -277,11 +277,11 @@ def test_goal_openapi_contract_exposes_only_domain_intent_fields():
 
     operation = app.openapi()["paths"]["/api/fleet/robots/{robot_id}/goal"]["post"]
     request_schema = operation["requestBody"]["content"]["application/json"]["schema"]
-    assert request_schema["$ref"] == "#/components/schemas/GoalRequest"
+    assert request_schema["$ref"] == "#/components/schemas/ConsoleGoalRequest"
 
-    goal_schema = app.openapi()["components"]["schemas"]["GoalRequest"]
+    goal_schema = app.openapi()["components"]["schemas"]["ConsoleGoalRequest"]
     assert goal_schema["required"] == ["x", "y"]
-    assert set(goal_schema["properties"]) == {"x", "y", "yaw"}
+    assert set(goal_schema["properties"]) == {"x", "y", "yaw", "frame"}   # frame: "site" only (D-1003 console)
     assert goal_schema["additionalProperties"] is False
     assert all(goal_schema["properties"][name]["type"] == "number"
                for name in ("x", "y", "yaw"))
@@ -755,12 +755,16 @@ def test_the_localization_service_runs_in_the_app_lifespan_and_feeds_the_badge()
         runs = 0
         cancelled = False
         overhead = None
+        wall_sync = None
 
         def view(self, robot_id):
             return {"needs_human": True}
 
         def set_overhead_pose(self, provider):   # D-546 6 (a): the app hands over the map-pose arbiter
             Service.overhead = provider
+
+        def set_wall_sync(self, sync):   # D-1046: the app hands over the site wall map sync
+            Service.wall_sync = sync
 
         async def run(self):
             Service.runs += 1
@@ -774,5 +778,6 @@ def test_the_localization_service_runs_in_the_app_lifespan_and_feeds_the_badge()
         row = client.get("/api/fleet/state").json()["robots"][0]
         assert Service.runs == 1
     assert Service.cancelled is True and callable(Service.overhead)
+    assert type(Service.wall_sync).__name__ == "WallMapSync"
     assert row["localization"]["label"] == "위치 확인 필요"
     assert row["localization"]["state"] == "CANDIDATES" and row["localization"]["trusted"] is False

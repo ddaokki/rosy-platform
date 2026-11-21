@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+import records_rules
 import rosy_harness as harness
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -508,11 +509,16 @@ def test_every_module_log_is_valid(config):
 def test_repository_adr_log_is_contiguous_and_indexed(config, adr_log):
     gaps, gap_errors = harness.load_adr_gaps(ROOT, config)
     assert gap_errors == []
-    assert harness.validate_adr_log(adr_log, gaps) == []
+    errors = harness.validate_adr_log(adr_log, gaps)
+    # D-1061: an ADR file without its Log row waits for the records bot except in strict runs.
+    errors, _ = records_rules.split_strict(errors, records_rules.strict(ROOT), lambda e: records_rules.LENIENT_ADR in e)
+    assert errors == []
 
 
 def test_generated_records_are_current():
-    stale = harness.check_generated(ROOT)
+    # D-1061: PR and queue runs leave index.md to the records bot; the bot and scheduled runs are strict.
+    stale, _ = records_rules.split_strict(harness.check_generated(ROOT), records_rules.strict(ROOT),
+                                     lambda e: not e.startswith("cannot render"))
     assert stale == [], (
         f"regenerate with `python tools/harness/rosy_harness.py generate`: {stale}"
     )
@@ -1041,3 +1047,29 @@ def test_generated_targets_scans_plan_and_solution_frontmatter_once_across_modul
     assert "p1.md" in targets[tmp_path / "m1" / "index.md"]
     assert "Solution 1" in targets[tmp_path / "m2" / "index.md"]
 
+    adr_calls: list[int] = []
+    real_parse_adr = harness.parse_adr_log
+    monkeypatch.setattr(harness, "parse_adr_log", lambda *a, **kw: (adr_calls.append(1), real_parse_adr(*a, **kw))[1])
+    monkeypatch.setattr(harness, "_git", lambda repo, *args: "7\n" if args[:2] == ("rev-list", "--count") else None)
+    harness.generate(tmp_path)
+    adr_calls.clear()
+    _, notes = harness.lint(tmp_path)
+    assert len(adr_calls) == 1
+    assert sum("7 commits touched" in n for n in notes) == 2
+
+
+def test_every_ratchet_runs_in_the_guard_set():
+    """bn H-1 (2026-11-20): a ratchet (a ratchet_lists user or an *only_shrink test) outside affected_tests.GUARD_SET
+    let main grow its list unseen (11-19 omx_cell_boundary 148 -> 153). Add it to GUARD_SET in the same commit."""
+    import re
+    import subprocess
+
+    import affected_tests
+
+    marker = re.compile(r"^\s*(import ratchet_lists|from ratchet_lists import)|^def test_\w*only_shrink", re.MULTILINE)
+    tracked = subprocess.run(["git", "ls-files", "-z", "*test_*.py"], cwd=ROOT, capture_output=True,
+                             check=True).stdout.decode("utf-8").split("\0")
+    ratchets = {name for name in tracked if name and (ROOT / name).is_file()
+                and marker.search((ROOT / name).read_text(encoding="utf-8", errors="ignore"))}
+    assert {"test/test_robot_literals.py", "test/architecture/test_platform_parts.py"} <= ratchets
+    assert sorted(ratchets - set(affected_tests.GUARD_SET)) == []

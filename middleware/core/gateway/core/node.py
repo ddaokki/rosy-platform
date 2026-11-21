@@ -29,12 +29,12 @@ CORE_EXECUTOR_KINDS = ("threaded", "events")
 
 
 def core_executor_kind(environ=os.environ) -> str:
-    """ROSY_CORE_EXECUTOR (D-953): 'threaded' (default, today's MultiThreadedExecutor) or 'events'.
+    """ROSY_CORE_EXECUTOR (D-953, D-1058): 'events' (default, C++ EventsExecutor) or 'threaded'.
 
     Separate from ROSY_EXECUTOR on purpose: CORE is the only /cmd_vel publisher (D-430), so
     its executor flips only by its own measured, reviewed decision.
     """
-    kind = environ.get("ROSY_CORE_EXECUTOR", "threaded").strip().lower() or "threaded"
+    kind = environ.get("ROSY_CORE_EXECUTOR", "events").strip().lower() or "events"
     if kind not in CORE_EXECUTOR_KINDS:
         raise ValueError(f"ROSY_CORE_EXECUTOR must be one of {', '.join(CORE_EXECUTOR_KINDS)}, "
                          f"not {kind!r}")
@@ -216,6 +216,8 @@ class RosyCoreNode(Node):
         self.get_logger().info(
             f"core up: robot_id={self.core.identity.robot_id} model={profile.model}")
         self._start_events()
+        if self.core.slam_fallback is not None:
+            self.core.slam_fallback.start()  # own thread; a no-op unless the backend is slam
         # D-260: hand the boot display the inputs only CORE knows (SAF-005 warning,
         # overlaid device states) so the LCD, lamp and buzzer say what the dashboard says.
         from core.system.host_files import STATUS_INPUTS_PERIOD_S
@@ -273,7 +275,7 @@ class RosyCoreNode(Node):
         # returns and there is no pool to drain.
         if events:
             from rclpy.executors import ExternalShutdownException
-            from rclpy.experimental import EventsExecutor  # Jazzy: experimental, hence opt-in
+            from rclpy.experimental import EventsExecutor  # Jazzy: experimental; 'threaded' is the rollback (D-1058)
             executor = EventsExecutor()
             # The native spin raises on context shutdown where the threaded one returns.
             shutdown_return = ExternalShutdownException
@@ -313,6 +315,9 @@ class RosyCoreNode(Node):
                 self.core.station_docking.close()
             except Exception as exc:
                 self.get_logger().warning(f'station shutdown failed: {exc}')
+        fallback = self.core.slam_fallback
+        if fallback is not None:
+            fallback.stop()  # joins its thread (bounded) before the adapter that carries its halt is closed
         self.control_adapter.close()
         self.get_logger().info("core shutting down")
         if self._api_thread is not None:

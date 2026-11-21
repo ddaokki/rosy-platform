@@ -247,7 +247,7 @@ def test_robot_state_carries_server_judged_evidence(client):
     assert fresh["battery"]["evidence"] == "unavailable"
 
 
-def test_inventory_is_a_mobile_base_without_pick_or_rfid(client):
+def test_inventory_is_a_mobile_base_that_docks_without_pick_or_rfid(client):
     tc, _svc = client
     response = tc.get("/api/v1/system/inventory", headers=VIEWER)
     assert response.status_code == 200, response.text
@@ -259,7 +259,7 @@ def test_inventory_is_a_mobile_base_without_pick_or_rfid(client):
     assert "mobility.follow" in ids
     assert "mobility.lead" in ids
     assert "perception.localize" in ids
-    assert "mobility.dock" not in ids
+    assert "mobility.dock" in ids        # D-1042 6: Pinky Pro docks at the pink-line bay (2026-11-18)
     assert "manipulate.pick" not in ids
     assert "scan_rfid" not in ids
     assert "infer" not in ids
@@ -411,6 +411,32 @@ def test_navigation_goal_is_refused_while_line_follow_owns_motion(client):
     assert svc.nav.nav_state.value == "IDLE"
 
 
+def test_grid_bound_goal_cannot_start_after_the_loaded_grid_changes(client, monkeypatch):
+    from types import SimpleNamespace
+
+    tc, svc = client
+    # The ROS-free fixture has no kept navigation runtime; exercise the grid gate after that check.
+    monkeypatch.setattr("core_api_web.api.v1.navigation.require_kept", lambda *_: None)
+    goals = []
+    svc.nav.executor = SimpleNamespace(send_goal=goals.append, cancel_goal=lambda: None)
+    svc.state.set_map_id("warehouse_a", "occupancy:new")
+    body = {"x": 0.5, "y": 0.0, "expected_map_grid_id": "occupancy:old"}
+
+    stale = tc.post("/api/v1/navigation/bound-goal", json=body, headers=OPERATOR)
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "NAVIGATION_MAP_GRID_CHANGED"
+    assert svc.modes.mode.value == "IDLE" and svc.nav.nav_state.value == "IDLE"
+
+    svc.state.invalidate_map_grid()
+    missing = tc.post("/api/v1/navigation/bound-goal", json=body, headers=OPERATOR)
+    assert missing.status_code == 409 and svc.nav.nav_state.value == "IDLE"
+    assert goals == []
+
+    svc.state.set_map_id("warehouse_a", "occupancy:old")
+    matched = tc.post("/api/v1/navigation/bound-goal", json=body, headers=OPERATOR)
+    assert matched.status_code == 409 and matched.json()["error"]["code"] == "NAVIGATION_PLAN_REQUIRED"
+    assert goals == []
+
+
 def test_safety_stop_release_cycle(client):
     tc, svc = client
     assert tc.post("/api/v1/safety/stop", headers=VIEWER).status_code == 200   # 누구나 (SAF-001)
@@ -461,12 +487,19 @@ def test_admin_can_update_manual_speed_limits(client):
     assert svc.safety.limits.manual_linear == pytest.approx(0.10)
     assert "config.changed" in [event.type for event in svc.events.history()]
 
-    denied = tc.put("/api/v1/safety/limits", json={"manual_linear": 0.05}, headers=OPERATOR)
-    assert denied.status_code == 403
+    # D-1005: an operator sets the manual speeds; the battery and Fleet-loss policy stay the administrator's.
+    assert tc.put("/api/v1/safety/limits", json={"manual_linear": 0.05}, headers=OPERATOR).status_code == 200
+    assert svc.safety.limits.manual_linear == pytest.approx(0.05)
+    assert tc.put("/api/v1/safety/limits", json={"manual_linear": 0.06, "fleet_loss_policy": "HOLD"},
+                  headers=OPERATOR).status_code == 403
+    assert tc.put("/api/v1/safety/limits", json={"battery_warning_percent": 30}, headers=OPERATOR).status_code == 403
+    assert tc.put("/api/v1/safety/limits", json={"manual_linear": 0.05}, headers=VIEWER).status_code == 403
+    assert tc.put("/api/v1/safety/limits", json={"manual_linear": 0.10}, headers=ADMIN).status_code == 200
 
-    clipped = tc.put("/api/v1/safety/limits", json={"manual_linear": ceiling + 1.0}, headers=ADMIN)
-    assert clipped.status_code == 200
-    assert clipped.json()["limits"]["manual_linear"] == pytest.approx(ceiling)
+    # D-1005: above the signed ceiling is refused, not clipped, and nothing changes.
+    refused = tc.put("/api/v1/safety/limits", json={"manual_linear": ceiling + 1.0}, headers=ADMIN)
+    assert refused.status_code == 400
+    assert svc.safety.limits.manual_linear == pytest.approx(0.10)
 
 
 def test_safety_state_includes_battery_policy(client):
@@ -743,7 +776,13 @@ def _register_dock(services, dock_id="dock_1", map_id=None):
 
 class TestDockingStubContract:
     """DNC-003 — 이 계약이 회귀하면 안 된다. 기능을 넣으면서 스텁을 깨는 것이
-    가장 흔한 사고다."""
+    가장 흔한 사고다. Pinky Pro 는 2026-11-18 부터 도킹을 지원하므로(D-1042 6) 여기서는
+    능력을 끈 로봇으로 본다."""
+
+    @pytest.fixture
+    def client(self, client):
+        client[1].capability._data["docking"]["supported"] = False
+        return client
 
     def test_dock_returns_501_when_unsupported(self, client):
         tc, _ = client
@@ -853,6 +892,25 @@ class TestDockingCommands:
         _register_dock(services)
         r = tc.post("/api/v1/docking/dock", json={}, headers=OPERATOR)
         assert r.status_code == 200
+
+    def test_dock_carries_site_pose_evidence_and_core_judges_it(self, docking_client):
+        tc, services = docking_client
+        _register_dock(services)
+        services.state.set_map_id("map-1")
+        evidence = {"anchor_source": "sighting", "identity_mode": "led", "anchor_age_s": 2.0, "camera_residual_m": 0.02,
+                    "camera_residual_deg": 1.0, "map_id": "map-1", "at": 1.0}
+        r = tc.post("/api/v1/docking/dock", json={"dock": "dock_1", "site_pose_evidence": evidence}, headers=OPERATOR)
+        assert r.status_code == 200
+        assert r.json()["site_pose_verified"] is True and r.json()["site_pose_refusal"] is None
+        tc.post("/api/v1/docking/cancel", headers=OPERATOR)
+        r = tc.post("/api/v1/docking/dock", json={"dock": "dock_1", "site_pose_evidence": {**evidence, "anchor_source": "auto_locate"}}, headers=OPERATOR)
+        assert r.status_code == 200 and r.json()["site_pose_verified"] is False and "auto_locate" in r.json()["site_pose_refusal"]
+        tc.post("/api/v1/docking/cancel", headers=OPERATOR)
+        r = tc.post("/api/v1/docking/dock", json={"dock": "dock_1"}, headers=OPERATOR)             # none given: refused for the map path, the dock itself still starts
+        assert r.status_code == 200 and r.json()["site_pose_verified"] is False and "no site_pose_evidence" in r.json()["site_pose_refusal"]
+        tc.post("/api/v1/docking/cancel", headers=OPERATOR)
+        bad = tc.post("/api/v1/docking/dock", json={"dock": "dock_1", "site_pose_evidence": {"anchor_source": "sighting"}}, headers=OPERATOR)
+        assert bad.status_code == 400                                                              # anchor_age_s and map_id are required (the API maps validation errors to 400)
 
     def test_an_unknown_dock_id_is_404(self, docking_client):
         tc, services = docking_client

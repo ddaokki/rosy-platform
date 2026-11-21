@@ -80,9 +80,11 @@
     <a class="ui-subnav-item" href="#map-heading">지도 보기</a>
     <a class="ui-subnav-item" href="#survey-heading">지도 만들기</a>
     <a class="ui-subnav-item" href="#profile-heading">지도 설정</a>
+    <a class="ui-subnav-item" href="#camera-draft-heading">카메라로 초안 만들기</a>
     <a class="ui-subnav-item" href="#trip-heading">경로 미리보기</a>
     <a class="ui-subnav-item" href="#run-heading">운행 확인</a>
     <a class="ui-subnav-item" href="#edit-heading">초안 편집</a>
+    <a class="ui-subnav-item" href="#reality-heading">지도-실제 대조</a>
     <a class="ui-subnav-item" href="#teach-heading">지도 가르치기</a>
   </nav></div>
   <div class="fleet-workspace">
@@ -117,6 +119,16 @@
         <div id="place-form" class="form" hidden>
           <label>주소 이름<input class="ui-field" id="place-name" maxlength="64"></label>
           <label>장소 종류<select class="ui-field" id="place-kind"></select></label>
+          <label class="ui-check"><input class="ui-field" id="place-pinned" type="checkbox">고정(자동 보정이 옮기지 않음)</label>
+          <div id="place-stop" class="form" hidden>
+            <label>접근 거리 (m)<input class="ui-field" id="place-approach" type="number" min="0.05" max="0.6" step="0.01" placeholder="없음"></label>
+            <div class="actions">
+              <ui-button id="zone-draw" kind="quiet">정지 구역 그리기</ui-button>
+              <ui-button id="zone-finish" kind="quiet" disabled>구역 닫기</ui-button>
+              <ui-button id="zone-clear" kind="quiet" disabled>구역 지우기</ui-button>
+            </div>
+            <ui-text>정지 구역은 로봇 몸체가 끝나야 할 영역입니다. 장소 점을 감싸게 그리고, 그리면 고정됩니다. 접근 거리는 장소 방향 뒤쪽으로 줄을 맞추는 거리입니다.</ui-text>
+          </div>
         </div>
         <div id="edge-form" class="form" hidden>
           <label>통행 방향<select class="ui-field" id="edge-direction">
@@ -124,6 +136,7 @@
           <label>주행 방식<select class="ui-field" id="edge-mode">
             <option value="lane">차선 따라가기</option><option value="free">지도 좌표 추종</option></select></label>
           <label>속도 상한 (m/s)<input class="ui-field" id="edge-speed" type="number" min="0.01" max="5" step="0.01"></label>
+          <label class="ui-check"><input class="ui-field" id="edge-pinned" type="checkbox">고정(자동 보정이 옮기지 않음)</label>
         </div>
         <div id="crosswalk-form" class="form" hidden>
           <ui-text id="crosswalk-lanes"></ui-text>
@@ -194,7 +207,8 @@
       <details id="extraction-tools">
         <summary class="ui-disclosure-row">이미지에서 선·윤곽 추출</summary>
         <div class="drawing-tools-body">
-          <ui-text>평면 도면의 픽셀 범위를 지정하세요. 추출된 선은 이동 경로가 아닙니다. 후보를 원본과 대조하고 용도를 정한 뒤 초안에 반영하세요.</ui-text>
+          <ui-text>평면 도면의 픽셀 범위를 지정하거나 보정된 카메라 평면 영상에서 곧바로 선·윤곽 후보를 자동 추출합니다. 후보를 원본과 대조하고 용도를 정한 뒤 초안에 반영하세요.</ui-text>
+          <div class="actions"><ui-button id="drawing-from-camera" kind="primary">보정 카메라 평면으로 도면 자동 맞춤 &amp; 선·윤곽 추출</ui-button></div>
           <div class="form">
             <label>추출 방식<select class="ui-field" id="extract-method"><option value="lines">직선</option><option value="contours">윤곽선</option></select></label>
             <label>왼쪽 x (px)<input class="ui-field" id="extract-x0" type="number" min="0" max="8192" value="0"></label>
@@ -221,10 +235,10 @@
         </div>
       </details>
       <details id="editor-tools">
-        <summary class="ui-disclosure-row">그리기·꼭짓점 편집</summary>
+        <summary class="ui-disclosure-row">그리기·꼭짓점 편집 (사람이 직접 그리기)</summary>
         <div class="drawing-tools-body">
           <label class="ui-check"><input class="ui-field" id="editor-enabled" type="checkbox">초안 직접 편집 켜기</label>
-          <label class="ui-check"><input class="ui-field" id="editor-snap" type="checkbox">선택한 시작·끝 장소에 끝점 붙이기 (화면 8 px)</label>
+          <label class="ui-check"><input class="ui-field" id="editor-snap" type="checkbox" checked>선택한 시작·끝 장소에 끝점 붙이기 (화면 8 px)</label>
           <div class="form">
             <label>편집 도구<select class="ui-field" id="editor-kind"><option value="select">선택·이동</option><option value="park">목적지 점</option><option value="road">도로 선</option><option value="exclusion">금지 구역 면</option></select></label>
             <label>이름<input class="ui-field" id="editor-name" maxlength="64" value="새 요소"></label>
@@ -331,6 +345,13 @@
       <ui-text id="profile-status" role="status">지도 설정 선택·저장은 활성 지도를 바꾸지 않습니다. 운행에 쓰려면 초안으로 불러온 뒤 활성화하세요.</ui-text>
     </ui-section>
     <div class="map-workflow">
+      <ui-section aria-labelledby="camera-draft-heading">
+        <ui-head><h2 class="ui-section-heading" id="camera-draft-heading">카메라로 초안 만들기</h2></ui-head>
+        <ui-text>승인된 추적 보정이 있는 카메라 한 대의 프레임에서 차로·구역 후보를 뽑아 지도 초안을 만듭니다. 저장은 초안에만 쓰고 활성 지도는 바뀌지 않습니다.</ui-text>
+        <label>카메라<select class="ui-field" id="camera-draft-source"></select></label>
+        <div class="actions"><ui-button id="camera-draft-run" kind="primary" disabled>초안 후보 만들기</ui-button></div>
+        <ui-status id="camera-draft-status" state="empty">보정된 카메라가 목록에 없으면 먼저 추적 보정을 승인하세요</ui-status>
+      </ui-section>
       <ui-section aria-labelledby="trip-heading">
         <ui-head><h2 class="ui-section-heading" id="trip-heading">경로 미리보기</h2></ui-head>
         <label>로봇<select class="ui-field" id="trip-robot"></select></label>
@@ -355,6 +376,20 @@
         <label id="camera-connect-check" class="ui-check" hidden><input class="ui-field" id="camera-connect-confirm" type="checkbox">후보 장소와 실제 도로 연결을 확인했습니다</label>
         <ui-button id="merge-camera-map" kind="quiet" disabled>현재 초안에 관측 누적</ui-button>
         <ui-text>가져온 차로의 연결·통행 방향을 검토하세요. 활성 지도는 초안 활성화 전까지 바뀌지 않습니다.</ui-text>
+      </ui-section>
+      <ui-section aria-labelledby="reality-heading">
+        <ui-head><h2 class="ui-section-heading" id="reality-heading">지도-실제 대조</h2></ui-head>
+        <ui-text>로봇이 실제로 지나간 기록과 지도의 차로·구역을 비교합니다. 보정은 초안에만 쓰고 활성 지도는 바뀌지 않습니다.</ui-text>
+        <div class="form">
+          <label>살펴볼 운행 기록<select class="ui-field" id="reality-window"><option value="3600">최근 1시간</option><option value="21600" selected>최근 6시간</option><option value="86400">최근 24시간</option></select></label>
+          <label>로봇<select class="ui-field" id="reality-robot"></select></label>
+        </div>
+        <div class="actions"><ui-button id="reality-check" kind="primary" disabled>대조하기</ui-button>
+          <ui-button id="reality-camera" kind="quiet" disabled>카메라까지 겹쳐 대조</ui-button>
+          <ui-button id="reality-apply" kind="irreversible" disabled>초안을 운행 경로에 맞추기</ui-button></div>
+        <ui-status id="reality-verdict" state="empty">아직 대조하지 않았습니다</ui-status>
+        <details><summary class="ui-disclosure-row">차로별 결과</summary><ol id="reality-lanes" class="survey-elements"></ol></details>
+        <details><summary class="ui-disclosure-row">구역별 결과</summary><ol id="reality-zones" class="survey-elements"></ol></details>
       </ui-section>
     </div>
     <ui-section aria-labelledby="teach-heading">

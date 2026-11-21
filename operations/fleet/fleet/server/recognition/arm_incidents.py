@@ -1,4 +1,5 @@
-"""D-971: OMX arm incidents. The control PC reports, the AI PC explains, a named operator clears; Fleet keeps the ledger.
+"""D-971: OMX arm incidents. The control PC reports, the AI PC explains, a named operator or (D-1039, safe kinds
+only) an AI assessor service clears; Fleet keeps the ledger.
 
 OPEN -> (EXPLAINED) -> CLEARED, in the shared Fleet SQLite DB. An arm with an incident that is not CLEARED is held: the
 control PC asks before a session and does not start one. A hold is not a command and not a Cell Job claim (D-779).
@@ -18,8 +19,10 @@ from pydantic import ValidationError
 
 from core_common.protocol.arm_incidents import (
     ARM_INCIDENT_BODY_BYTES, ARM_INCIDENT_EVIDENCE_FRAMES, ARM_INCIDENT_FRAME_BYTES, ArmIncidentAccepted, ArmIncidentClear,
-    ArmIncidentEvidenceFrame, ArmIncidentExplanation, ArmIncidentHold, ArmIncidentReport, software_stop)
+    ArmIncidentEvidenceFrame, ArmIncidentExplanation, ArmIncidentHold, ArmIncidentReport, clearable_after_fold,
+    machine_clearable, software_stop)
 from fleet.server.camera_peer_routes import body as bounded_json
+from fleet.server.site_auth import assessor_arms, build_incident_clearer
 from fleet.server.sqlite_policy import configure_connection, enable_wal
 
 LISTED_MAX_AGE_S = 2.0  # backstop only; this store's own writes drop the shared list at once
@@ -28,6 +31,14 @@ CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 ROLES = ("top", "side")
 EVIDENCE_KEEP_S = 14 * 86400  # whole frames of a cleared incident; tip crops, labels and facts stay
 EVIDENCE_BODY_BYTES = ARM_INCIDENT_FRAME_BYTES * 4 // 3 + 4096
+REPEAT_WINDOW_S = 86400  # D-1039 window
+MACHINE_CLEARS_PER_WINDOW = 3  # D-1047 (was 1): a fourth machine clear of one arm in 24 h goes to a person
+
+
+class MachineClearRefused(PermissionError):
+    def __init__(self, code, reason):
+        super().__init__(reason)
+        self.code = code
 
 
 def _facts(text: str):
@@ -62,7 +73,7 @@ class ArmIncidentStore:
                 "sha256 TEXT NOT NULL, jpeg BLOB NOT NULL, PRIMARY KEY (incident_id, role))")
             # the person's cause and its basis (cleared with them), and the frames of the seconds around the stop
             have = {r[1] for r in self._db.execute("PRAGMA table_info(arm_incidents)")}
-            for column in ("true_cause", "label_basis"):
+            for column in ("true_cause", "label_basis", "cleared_kind"):  # cleared_kind: D-1039 'machine', else NULL
                 if column not in have:
                     self._db.execute(f"ALTER TABLE arm_incidents ADD COLUMN {column} TEXT")
             self._db.execute(
@@ -111,18 +122,40 @@ class ArmIncidentStore:
     def accepted(self, source_id, incident_id) -> ArmIncidentAccepted:
         return ArmIncidentAccepted(incident_id=incident_id, hold=self.hold(source_id))
 
-    def clear(self, source_id, incident_id, note, principal_id, cause=None, basis=None) -> None:
-        """KeyError: no such incident for this arm. ValueError: already cleared (the first record stands)."""
+    def clear(self, source_id, incident_id, note, principal_id, cause=None, basis=None, machine=False,
+              recovery=None) -> None:
+        """KeyError: no such incident for this arm. ValueError: already cleared (the first record stands).
+        machine (D-1039): an AI assessor clears; MachineClearRefused when the stored facts or a machine clear of this
+        arm within REPEAT_WINDOW_S keep it for a person. A machine clear is marked and its basis stored as 'unknown',
+        so its cause is never scored as truth."""
         with self._lock, self._db:
             self._listed.clear()
-            row = self._db.execute("SELECT cleared_at FROM arm_incidents WHERE incident_id=? AND source_id=?",
-                                   (incident_id, source_id)).fetchone()
+            row = self._db.execute("SELECT cleared_at, facts, reported_at, recovery FROM arm_incidents "
+                                   "WHERE incident_id=? AND source_id=?", (incident_id, source_id)).fetchone()
             if row is None:
                 raise KeyError(incident_id)
             if row[0] is not None:
                 raise ValueError("already cleared")
-            self._db.execute("UPDATE arm_incidents SET cleared_by=?, cleared_at=?, clear_note=?, true_cause=?, label_basis=? "
-                             "WHERE incident_id=?", (principal_id, self._wall(), note, cause, basis, incident_id))
+            if machine:
+                facts = _facts(row[1])
+                ok, why = machine_clearable(facts)
+                if not ok and recovery is not None:  # D-1048: the cell folded the arm home by itself
+                    ok, why = clearable_after_fold(facts, recovery, incident_id, row[2])
+                if not ok:
+                    raise MachineClearRefused("AI_CLEAR_KIND_REFUSED", why)
+                done = self._db.execute("SELECT count(*) FROM arm_incidents WHERE source_id=? AND cleared_kind='machine' "
+                                        "AND cleared_at>=?", (source_id, self._wall() - REPEAT_WINDOW_S)).fetchone()[0]
+                if done >= MACHINE_CLEARS_PER_WINDOW:
+                    raise MachineClearRefused("AI_CLEAR_REPEAT_LIMIT",
+                                              f"{done} machine clears of this arm in the last 24 h")
+                basis = "unknown"
+            self._db.execute("UPDATE arm_incidents SET cleared_by=?, cleared_at=?, clear_note=?, true_cause=?, label_basis=?, "
+                             "cleared_kind=? WHERE incident_id=?",
+                             (principal_id, self._wall(), note, cause, basis, "machine" if machine else None, incident_id))
+            if machine and recovery is not None:  # kept beside the device's own recovery: what the fold measured
+                kept = {"device": json.loads(row[3]) if row[3] else None, "auto_fold": recovery}
+                self._db.execute("UPDATE arm_incidents SET recovery=? WHERE incident_id=?",
+                                 (json.dumps(kept, default=str), incident_id))
             self._expire()
 
     def add_evidence(self, source_id, incident_id, frame: ArmIncidentEvidenceFrame) -> int:
@@ -186,13 +219,14 @@ class ArmIncidentStore:
 
     def _rows(self, where, args, limit=None):
         query = ("SELECT incident_id, source_id, session_id, reported_at, facts, decision, recovery, seen, "
-                 "suspected_cause, model, explained_at, cleared_by, cleared_at, clear_note, true_cause, label_basis FROM arm_incidents "
+                 "suspected_cause, model, explained_at, cleared_by, cleared_at, clear_note, true_cause, label_basis, cleared_kind "
+                 "FROM arm_incidents "
                  f"WHERE {where} ORDER BY reported_at DESC, rowid DESC" + (f" LIMIT {int(limit)}" if limit else ""))
         return self._db.execute(query, args).fetchall()
 
     def _view(self, row, with_bytes):
         (incident_id, source_id, session_id, reported_at, facts, decision, recovery, seen, cause, model, explained_at,
-         cleared_by, cleared_at, note, true_cause, basis) = row
+         cleared_by, cleared_at, note, true_cause, basis, kind) = row
         # the list only needs each frame's size: never read the JPEG blob (up to 200 kB) for it
         frames = self._db.execute(f"SELECT role, sha256, {'jpeg' if with_bytes else 'length(jpeg)'} "
                                   "FROM arm_incident_frames WHERE incident_id=? ORDER BY role DESC",
@@ -205,7 +239,8 @@ class ArmIncidentStore:
                    "seen": seen, "suspected_cause": cause, "model": model, "explained_at": explained_at,
                    "note": "explanation only; it does not decide or move anything"},
                "cleared": None if cleared_at is None else {"by": cleared_by, "at": cleared_at, "note": note,
-                                                           "cause": true_cause, "basis": basis}}
+                                                           "cause": true_cause, "basis": basis,
+                                                           "kind": kind or "person"}}
         out["frames"] = [({"role": r, "sha256": h, "jpeg_b64": base64.b64encode(j).decode()} if with_bytes
                           else {"role": r, "sha256": h, "bytes": j}) for r, h, j in frames]
         out["evidence"] = [{"seq": s, "camera": c, "t_rel_s": t, "kind": k, "sha256": h, "bytes": n} for s, c, t, k, h, n in
@@ -237,6 +272,8 @@ class ArmIncidentStore:
 
 def install_arm_incident_routes(app, *, service, store, require_viewer, require_named_operator, authorize=None):
     base = "/api/fleet/workcell-observations"
+    # D-1039: a named operator or a configured AI assessor; without authorize only a named operator
+    clearer = require_named_operator if authorize is None else build_incident_clearer(authorize, require_named_operator)
 
     def source(source_id, token):
         try:
@@ -273,18 +310,26 @@ def install_arm_incident_routes(app, *, service, store, require_viewer, require_
 
     @app.post(base + "/arms/{source_id}/incidents/{incident_id}/clear", tags=["workcell-observations"])
     async def clear(source_id: str, incident_id: str, request: Request, response: Response,
-                    principal=Depends(require_named_operator)):
+                    principal=Depends(clearer)):
         response.headers["Cache-Control"] = "no-store"
         try:
             note = ArmIncidentClear.model_validate(await bounded_json(request))
         except ValidationError:
             raise HTTPException(422, detail={"code": "INVALID_ARM_INCIDENT_CLEAR"}) from None
+        arms = assessor_arms(principal)  # D-1039: None for a person, who clears every kind
+        if arms is not None and source_id not in arms:
+            raise HTTPException(403, detail={"code": "AI_CLEAR_ARM_NOT_ASSIGNED"})
+        if arms is not None and (note.cause is None or note.basis is None):
+            raise HTTPException(422, detail={"code": "AI_CLEAR_CAUSE_REQUIRED"})
         try:
-            await asyncio.to_thread(store.clear, source_id, incident_id, note.note, principal.principal_id, note.cause, note.basis)
+            await asyncio.to_thread(store.clear, source_id, incident_id, note.note, principal.principal_id, note.cause,
+                                    note.basis, arms is not None, note.recovery if arms is not None else None)
         except KeyError:
             raise HTTPException(404, detail={"code": "ARM_INCIDENT_UNKNOWN"}) from None
         except ValueError:
             raise HTTPException(409, detail={"code": "ARM_INCIDENT_ALREADY_CLEARED"}) from None
+        except MachineClearRefused as refused:
+            raise HTTPException(403, detail={"code": refused.code, "message": str(refused)}) from None
         return (await asyncio.to_thread(store.hold, source_id)).model_dump()
 
     @app.post(base + "/arms/{source_id}/incidents/{incident_id}/evidence", tags=["workcell-observations"])

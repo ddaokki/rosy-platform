@@ -7,7 +7,7 @@ import {developmentToken} from '/console/assets/development-auth.js';
 import {createPasswordLogin} from '/console/assets/password-login.js';
 import {confirmIrreversible} from '/common/ui.js';
 import {bindEstop, bindTopbarToggle, showSession, showSignedOut, tickClock, watchFleet} from '/console/assets/fleet-header.js';
-import {PLACE_KINDS, PLACE_KIND_LABEL, actionRows, arrowMarks, fitView, planIsCurrent, planPolylines, siteMapErrorText, viewTurnOf, editViewTurn, planTrip, tripRefusalText, planSummaryText, tripPoseReason, robotMapPose, addApproach, removeApproach, mergeCrosswalks} from '/console/assets/site-map-model.js';
+import {PLACE_KINDS, PLACE_KIND_LABEL, actionRows, arrowMarks, fitView, planIsCurrent, planPolylines, siteMapErrorText, viewTurnOf, editViewTurn, planTrip, tripRefusalText, planSummaryText, tripPoseReason, robotMapPose} from '/console/assets/site-map-model.js';
 import {tripStatusText} from '/console/assets/trip-display.js';
 import {editEdge, editPlace} from '/console/assets/site-map-edit.js';
 import {bindScreens} from '/console/assets/subnav-screens.js';
@@ -16,6 +16,9 @@ import {guideMarks, poseLabel} from '/console/assets/guide-layer.js';
 import {createTeachPanel} from '/console/assets/site-map-teach.js';
 import {createSurveyPanel} from '/console/assets/site-map-survey.js';
 import {createCameraMapPanel} from '/console/assets/site-map-camera.js';
+import {createRealityPanel} from '/console/assets/site-map-reality.js';
+import {createCameraDraftPanel} from '/console/assets/site-map-camera-draft.js';
+import {installBandEditing, installZoneEditing} from '/console/assets/site-map-bands.js';
 import {createMapAuthoring} from '/console/assets/map-authoring.js';
 import {drawFacilities, svgElement as el} from '/console/assets/map-editor.js';
 
@@ -34,21 +37,20 @@ const teach = createTeachPanel({request, role: () => state.role, draft: () => st
   places: () => shown()?.places || [], render: () => render(),
   reload: async () => { await load(); $('map-source').value = 'draft'; render(); }});
 const survey = createSurveyPanel({map: () => shown(), source: () => $('map-source').value, view: () => state.view,
-  render: () => render(),
-  reason: () => operatorReason(), hasDraft: () => Boolean(state.dirty || state.draft?.revision),
-  begin: () => { clearPlane(); $('trip-pick').checked = false; state.band = null; },
-  changed: map => { state.working = map; state.dirty = true; $('map-source').value = 'draft';
-    clearPlane(); state.selected = null; state.band = null; clearPlan(); updatePlaneSources(); }});
+  render: () => render(), reason: () => operatorReason(), hasDraft: () => Boolean(state.dirty || state.draft?.revision),
+  begin: () => { if ($('map-source').value !== 'draft') $('map-source').value = 'draft'; clearPlane(); $('trip-pick').checked = false; state.band = null; updatePlaneSources(); },
+  changed: map => { state.working = map; state.dirty = true; $('map-source').value = 'draft'; clearPlane(); state.selected = null; state.band = null; clearPlan(); updatePlaneSources(); }});
 
-const cameraMap = createCameraMapPanel({request, guarded, reason: () => operatorReason(),
-  context: () => [state.working, state.sessionEpoch],
-  draft: () => state.draft, dirty: () => state.dirty, notice,
-  reload: async () => { await load(); $('map-source').value = 'draft'; clearPlan(); }});
+const cameraMap = createCameraMapPanel({request, guarded, reason: () => operatorReason(), context: () => [state.working, state.sessionEpoch],
+  draft: () => state.draft, dirty: () => state.dirty, notice, reload: async () => { await load(); $('map-source').value = 'draft'; clearPlan(); }});
+const reality = createRealityPanel({request, guarded, reason: () => operatorReason(), draft: () => state.draft, dirty: () => state.dirty, robots: () => state.robots,
+  reload: async () => { await load(); $('map-source').value = 'draft'; clearPlan(); }, notice, gate, status});
+const cameraDraft = createCameraDraftPanel({request, guarded, reason: () => operatorReason(), draft: () => state.draft, dirty: () => state.dirty,
+  reload: async () => { await load(); $('map-source').value = 'draft'; clearPlan(); }, notice, gate, status, sync: syncButtons});
 const authoring = createMapAuthoring({request, svg: $('site-map-svg'), map: shown, draft: () => state.working,
   source: () => $('map-source').value, view: () => state.view, reason: operatorReason, dirty: () => state.dirty,
-  begin: () => { survey.cancel(); clearPlane(); $('trip-pick').checked = false; state.band = null; },
-  changed: map => { state.working = map; state.dirty = true; $('map-source').value = 'draft';
-    state.selected = null; state.band = null; updatePlaneSources(); clearPlan(); },
+  begin: () => { survey.cancel(); if ($('map-source').value !== 'draft') $('map-source').value = 'draft'; clearPlane(); $('trip-pick').checked = false; state.band = null; updatePlaneSources(); },
+  changed: map => { state.working = map; state.dirty = true; $('map-source').value = 'draft'; state.selected = null; state.band = null; updatePlaneSources(); clearPlan(); },
   render, notice, epoch: () => state.sessionEpoch});
 
 for (const kind of PLACE_KINDS) $('place-kind').append(new Option(PLACE_KIND_LABEL[kind], kind));
@@ -86,6 +88,7 @@ function render() {
     el('title', {}, zone).textContent = `횡단보도 ${crosswalk.id} · 차로 ${(crosswalk.lanes || []).join(', ') || '저장 때 계산'}`;
     for (const band of crosswalk.approach || []) el('polygon', {class: 'crosswalk-approach', points: line(band)}, svg);
   }
+  for (const place of map.places) if (place.stop_zone) el('polygon', {class: 'stop-zone', points: line(place.stop_zone)}, svg);
   if (state.band?.length) el('polyline', {class: 'band-draft', points: line(state.band)}, svg);
   for (const edge of map.edges) {
     const path = el('polyline', {points: line(edge.polyline), 'data-edge': edge.id,
@@ -175,6 +178,7 @@ function drawRobots() {
     const hit = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
     for (let tries = 0; tries < 4 && placed.some(o => hit(label.getBBox(), o)); tries++)
       label.setAttribute('y', Number(label.getAttribute('y')) + label.getBBox().height + 2);
+    label.setAttribute('y', Math.min(Math.max(Number(label.getAttribute('y')), 16), H - 6));  // a robot past the map edge keeps its label on the map
     placed.push(label.getBBox());
   }
 }
@@ -189,12 +193,15 @@ function select(selection) {
   $('place-form').hidden = !place || Boolean(reason);
   $('edge-form').hidden = !edge || Boolean(reason);
   $('crosswalk-form').hidden = !crosswalk || Boolean(reason);
-  if (!crosswalk) state.band = null;
+  if (!crosswalk && place?.kind !== 'stop') state.band = null;
   gate('apply-edit', reason || (place || edge ? '' : '초안 보기에서 장소나 차로를 고르세요'));
   if (place) {
     $('selection').textContent = `장소 ${place.id}`;
     $('place-name').value = place.name;
     $('place-kind').value = place.kind;
+    $('place-pinned').checked = Boolean(place.pinned);
+    $('place-stop').hidden = place.kind !== 'stop';
+    $('place-approach').value = place.approach_m ?? '';
   } else if (crosswalk) {
     $('selection').textContent = `횡단보도 ${crosswalk.id} · 대기 띠 ${(crosswalk.approach || []).length}개`;
     $('crosswalk-lanes').textContent = `덮는 차로 ${(crosswalk.lanes || []).join(', ') || '저장할 때 계산합니다'} · 출처 ${crosswalk.revision}`;
@@ -205,6 +212,7 @@ function select(selection) {
     $('edge-direction').value = edge.direction;
     $('edge-mode').value = edge.drive_mode;
     $('edge-speed').value = edge.speed_cap_mps;
+    $('edge-pinned').checked = Boolean(edge.pinned);
   } else {
     $('selection').textContent = selection ? '초안에 없는 항목입니다 · 초안 보기에서 고르세요' : '선택 없음';
   }
@@ -214,6 +222,8 @@ function select(selection) {
 function syncButtons() {
   authoring.sync();
   cameraMap.sync();
+  cameraDraft.sync();
+  reality.sync();
   survey.sync();
   const reason = operatorReason();
   sourcePanel.sync();
@@ -225,6 +235,10 @@ function syncButtons() {
   gate('band-draw', reason || (!crosswalk ? '횡단보도를 고르세요' : state.band !== null ? '띠를 그리는 중입니다' : bands.length >= 4 ? '대기 띠는 4개까지입니다' : ''));
   gate('band-finish', reason || (state.band === null ? '대기 띠 그리기를 먼저 누르세요' : state.band.length < 3 ? '지도에서 점을 세 개 이상 찍으세요' : ''));
   gate('band-delete', reason || (!bands.length ? '지울 대기 띠가 없습니다' : ''));
+  const stop = (state.working?.places || []).find(item => item.id === state.selected?.place && item.kind === 'stop');
+  gate('zone-draw', reason || (!stop ? '정지 장소를 고르세요' : state.band !== null ? '구역을 그리는 중입니다' : ''));
+  gate('zone-finish', reason || (!stop || state.band === null ? '정지 구역 그리기를 먼저 누르세요' : state.band.length < 3 ? '지도에서 점을 세 개 이상 찍으세요' : ''));
+  gate('zone-clear', reason || (!stop?.stop_zone ? '지울 정지 구역이 없습니다' : ''));
   gate('import-crosswalks', reason || (!state.working ? '고칠 지도가 없습니다' : ''));
   gate('activate', reason || (!state.draft?.revision ? '저장된 초안이 없습니다' : (state.dirty ? '고친 내용을 먼저 저장하세요' : '')));
   status('draft-status', state.loadState === 'pending' ? '초안 조회 중'
@@ -253,15 +267,25 @@ function syncButtons() {
 // D-540 4: one read line and the robot layer; operating a trip is the 관제 card's (D-540 3).
 async function pollRobots() {
   if (state.loadState === 'ready' && !document.hidden) {  // a background tab does not keep reading trips and guide
-    try {
-      state.open = (await request('/api/fleet/trips')).open || [];
+    const [tripsRes, guideRes] = await Promise.allSettled([
+      request('/api/fleet/trips'),
+      request('/api/fleet/guide'),
+    ]);
+    if (tripsRes.status === 'fulfilled') {
+      state.open = tripsRes.value.open || [];
       status('trip-run', state.open.length ? `이 지도로 운행 중 · ${state.open.map(trip => tripStatusText(trip, state.active?.map)).join(' / ')}`
         : '진행 중인 운행 없음', state.open.length ? 'pending' : 'empty');
-    } catch (error) {
-      status('trip-run', `운행 상태 확인 불가 · ${siteMapErrorText(error)}`, 'error');
+    } else {
+      status('trip-run', `운행 상태 확인 불가 · ${siteMapErrorText(tripsRes.reason)}`, 'error');
     }
-    try { state.guide = await request('/api/fleet/guide'); state.guideUnavailable = false; }
-    catch (error) { state.guide = null; state.guideUnavailable = error.status !== 404; }
+    if (guideRes.status === 'fulfilled') {
+      state.guide = guideRes.value;
+      state.guideUnavailable = false;
+    } else {
+      state.guide = null;
+      state.guideUnavailable = guideRes.reason?.status !== 404;
+    }
+    // The map redraw (view turn, source change) clears the robot layer, so every poll repaints it.
     drawRobots();
     syncButtons();
   }
@@ -286,8 +310,8 @@ async function load() {
   state.active = active;
   state.robots = robots;
   state.draft = draft;
-  state.working = draft.map ? draft.map
-    : (active ? JSON.parse(JSON.stringify(active.map)) : null);
+  state.working = (draft.map ? draft.map
+    : (active ? JSON.parse(JSON.stringify(active.map)) : null));
   state.dirty = false;
   state.loadState = 'ready';
   try { calibrations = (await request('/api/fleet/calibrations')).calibrations || []; }
@@ -447,37 +471,8 @@ $('site-map-svg').addEventListener('click', event => {
   syncButtons();
 });
 
-// D-573 1/7: waiting bands are drawn on the draft; the polygon itself is lane_graph's.
-$('band-draw').addEventListener('click', () => {
-  state.band = [];
-  $('map-source').value = 'draft';
-  render(); syncButtons();
-  notice('지도에서 대기 띠의 꼭짓점을 차례로 찍고 띠 닫기를 누르세요.');
-});
-$('band-finish').addEventListener('click', () => guarded(async () => {
-  const sel = state.selected;
-  state.working = addApproach(state.working, sel.crosswalk, state.band);
-  state.band = null;
-  state.dirty = true;
-  select(sel);
-  notice('대기 띠를 초안에 넣었습니다. 저장할 때 차로에 닿는지, 바닥 안인지 확인합니다.');
-}));
-$('band-delete').addEventListener('click', () => guarded(async () => {
-  const sel = state.selected;
-  state.working = removeApproach(state.working, sel.crosswalk, Number($('crosswalk-band').value || 0));
-  state.dirty = true;
-  $('map-source').value = 'draft';
-  select(sel);
-  notice('대기 띠를 초안에서 지웠습니다. 저장해야 남습니다.');
-}));
-$('import-crosswalks').addEventListener('click', () => guarded(async () => {
-  const got = await request('/api/fleet/site-map/lane-graph-crosswalks');
-  state.working = mergeCrosswalks(state.working, got.crosswalks || []);
-  state.dirty = true;
-  $('map-source').value = 'draft';
-  select(null);
-  notice(`${got.source}에서 횡단보도 ${(got.crosswalks || []).length}개를 초안에 넣었습니다. 그린 대기 띠는 그대로 둡니다. 저장해야 남습니다.`);
-}));
+installBandEditing({request, guarded, state, select, render, syncButtons, notice});
+installZoneEditing({guarded, state, select, render, syncButtons, notice});
 
 $('trip-pick').addEventListener('change', () => {
   $('site-map-svg').classList.toggle('picking', $('trip-pick').checked);
@@ -500,9 +495,10 @@ $('map-view-turn').addEventListener('change', () => guarded(async () => {
 $('apply-edit').addEventListener('click', () => guarded(async () => {
   const sel = state.selected;
   state.working = sel?.place
-    ? editPlace(state.working, sel.place, {name: $('place-name').value, kind: $('place-kind').value})
+    ? editPlace(state.working, sel.place, {name: $('place-name').value, kind: $('place-kind').value,
+      pinned: $('place-pinned').checked, approach_m: $('place-approach').value})
     : editEdge(state.working, sel.edge, {direction: $('edge-direction').value,
-      drive_mode: $('edge-mode').value, speed_cap_mps: $('edge-speed').value});
+      drive_mode: $('edge-mode').value, speed_cap_mps: $('edge-speed').value, pinned: $('edge-pinned').checked});
   state.dirty = true;
   $('map-source').value = 'draft';
   select(sel);
@@ -570,7 +566,9 @@ tickClock();
 setInterval(tickClock, 1000);
 watchFleet(request);
 const screens = bindScreens({nav: document.querySelector('.ui-subnav-nav'), home: 'map-heading', stage: 'map-heading',
-  groups: {'survey-heading': ['survey-heading', 'drawing-heading']}, label: document.getElementById('site-map-screen')});
+  groups: {'survey-heading': ['survey-heading', 'drawing-heading'],
+    'camera-draft-heading': ['camera-draft-heading', 'drawing-heading', 'survey-heading']},
+  label: document.getElementById('site-map-screen')});
 // The map legend promises that picking a place or lane on the view screen opens it for editing.
 $('site-map-svg').addEventListener('click', event => {
   if (screens.current() === 'map-heading' && event.target.closest('[data-place], [data-edge], [data-crosswalk]')) location.hash = '#edit-heading';

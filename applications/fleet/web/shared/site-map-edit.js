@@ -41,16 +41,41 @@ export function appendSurveyElement(map, item) {
     const [x, y] = geometry[0];
     next.places.push({id, name: name.trim(), kind, x, y, ...(Number.isFinite(item.yaw) ? {yaw: item.yaw} : {})});
   } else if (kind === 'road') {
-    const start = next.places.find(p => p.id === item.from), end = next.places.find(p => p.id === item.to);
-    if (!start || !end || start.id === end.id || geometry.length < 2)
-      throw new Error('서로 다른 시작·끝 장소와 도로 선을 지정하세요');
+    if (geometry.length < 2) throw new Error('도로 선은 두 점 이상 찍으세요');
+    const nearestPlace = (pt, excludeId = null) => {
+      let best = null, bestDist = 0.18;
+      for (const p of next.places) {
+        if (p.id === excludeId) continue;
+        const d = Math.hypot(p.x - pt[0], p.y - pt[1]);
+        if (d <= bestDist) { bestDist = d; best = p; }
+      }
+      return best;
+    };
+    const makeJunction = (pt, label) => {
+      let n = 1;
+      while (next.places.some(p => p.id === `P_draw_${n}`)) n++;
+      const pid = `P_draw_${n}`;
+      const place = {id: pid, name: `${label} ${n}`, kind: 'junction',
+        x: Math.round(pt[0] * 1000) / 1000, y: Math.round(pt[1] * 1000) / 1000};
+      next.places.push(place);
+      return place;
+    };
+    let start = next.places.find(p => p.id === item.from);
+    let end = next.places.find(p => p.id === item.to);
+    if (!start || (end && start.id === end.id)) {
+      start = nearestPlace(geometry[0], end?.id) || makeJunction(geometry[0], '교차점');
+    }
+    if (!end || start.id === end.id) {
+      end = nearestPlace(geometry.at(-1), start.id) || makeJunction(geometry.at(-1), '교차점');
+    }
     if (!(item.width_m > 0 && item.width_m <= 10) || !Number.isFinite(item.width_m)
         || !['one_way', 'two_way'].includes(item.direction)) throw new Error('차로 폭과 통행 방향을 확인하세요');
-    if (Math.hypot(geometry[0][0] - start.x, geometry[0][1] - start.y) > .05
-        || Math.hypot(geometry.at(-1)[0] - end.x, geometry.at(-1)[1] - end.y) > .05)
-      throw new Error('도로 선의 양 끝을 지정한 장소에 맞추세요');
-    next.edges.push({id, ...(name.trim() ? {name: name.trim()} : {}), from: start.id, to: end.id, polyline: [[start.x, start.y], ...geometry.slice(1, -1), [end.x, end.y]],
-      width_m: item.width_m, direction: item.direction, drive_mode: 'lane', speed_cap_mps: .03,
+    const startSnap = Math.hypot(geometry[0][0] - start.x, geometry[0][1] - start.y) <= 0.15;
+    const endSnap = Math.hypot(geometry.at(-1)[0] - end.x, geometry.at(-1)[1] - end.y) <= 0.15;
+    const mid = geometry.slice(startSnap ? 1 : 0, endSnap ? -1 : geometry.length).slice(0, 30);
+    const poly = [[start.x, start.y], ...mid, [end.x, end.y]];
+    next.edges.push({id, ...(name.trim() ? {name: name.trim()} : {}), from: start.id, to: end.id, polyline: poly,
+      width_m: item.width_m, direction: item.direction, drive_mode: 'lane', speed_cap_mps: .2,
       evidence: {source: 'operator', status: 'observed', reference_revision: next.survey.revision, note: ''}});
   } else if (['traffic_signal', 'stop_line', 'landmark', 'exclusion'].includes(kind)) {
     const required = {traffic_signal: 1, stop_line: 2, landmark: 1}[kind];
@@ -99,6 +124,8 @@ export function editSurveyElement(map, item) {
     edge.speed_cap_mps = old.speed_cap_mps;
     if (old.robot_kinds !== undefined) edge.robot_kinds = copy(old.robot_kinds);
   }
+  // a hand-moved element keeps its pin: automatic calibration must still leave it alone
+  if (old.pinned) next[key].find(row => row.id === item.id).pinned = true;
   if (group === map.facilities && old.evidence)
     next.facilities.find(row => row.id === item.id).evidence = {...copy(old.evidence), status: 'observed'};
   if (group === map.places && item.yaw === undefined && old.yaw !== undefined)
@@ -134,7 +161,9 @@ export function removeSurveyElement(map, id, key) {
   return next;
 }
 
-export function editPlace(map, id, {name, kind}) {
+function setPinned(row, pinned) { if (pinned) row.pinned = true; else delete row.pinned; }
+
+export function editPlace(map, id, {name, kind, pinned, approach_m: approach, stop_zone: zone}) {
   const next = copy(map);
   const place = next.places.find(item => item.id === id);
   if (!place) throw new Error(`없는 장소 ${id}`);
@@ -148,11 +177,33 @@ export function editPlace(map, id, {name, kind}) {
     if (kind === 'start' && typeof place.yaw !== 'number') throw new Error('출발 자리는 방향이 필요합니다 · 로봇을 그 자리에 놓고 기록 모드에서 출발 장소로 남기세요');
     place.kind = kind;
   }
+  if (pinned !== undefined) setPinned(place, pinned);
+  // 2026-11-21 robot-7b named stop: approach distance and drawn stop zone belong to a stop only.
+  if (place.kind !== 'stop') { delete place.approach_m; delete place.stop_zone; }
+  if (place.kind === 'stop' && approach !== undefined) {
+    if (approach === '' || approach === null) delete place.approach_m;
+    else {
+      const d = Number(approach);
+      if (!(d >= 0.05 && d <= 0.6)) throw new Error('접근 거리는 0.05–0.6 m입니다');
+      if (typeof place.yaw !== 'number') throw new Error('접근 거리는 장소 방향이 필요합니다 · 로봇을 그 자리에 놓고 기록 모드에서 방향을 남기세요');
+      place.approach_m = d;
+    }
+  }
+  if (place.kind === 'stop' && zone !== undefined) {
+    if (zone === null) delete place.stop_zone;
+    else {
+      if (zone.length < 3) throw new Error('정지 구역은 점이 세 개 이상이어야 합니다');
+      const mm = value => Math.round(value * 1000) / 1000;
+      place.stop_zone = zone.map(([x, y]) => [mm(x), mm(y)]);
+      place.pinned = true;  // a person drew it: automatic calibration must not move it
+    }
+  }
+  if (place.stop_zone && !place.pinned) throw new Error('정지 구역이 있는 장소는 고정을 풀 수 없습니다 · 구역을 먼저 지우세요');
   if (next.survey) next.survey = {...next.survey, reviewed: false, review_note: ''};
   return next;
 }
 
-export function editEdge(map, id, {name, direction, drive_mode: driveMode, speed_cap_mps: speed}) {
+export function editEdge(map, id, {name, direction, drive_mode: driveMode, speed_cap_mps: speed, pinned}) {
   const next = copy(map);
   const edge = next.edges.find(item => item.id === id);
   if (!edge) throw new Error(`없는 차로 ${id}`);
@@ -169,6 +220,7 @@ export function editEdge(map, id, {name, direction, drive_mode: driveMode, speed
     if (!['lane', 'free'].includes(driveMode)) throw new Error('주행 방식은 차선/좌표입니다');
     edge.drive_mode = driveMode;
   }
+  if (pinned !== undefined) setPinned(edge, pinned);
   if (speed !== undefined) {
     const value = Number(speed);
     if (!Number.isFinite(value) || value <= 0 || value > 5) throw new Error('속도 상한은 0–5 m/s입니다');

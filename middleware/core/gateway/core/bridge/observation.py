@@ -15,12 +15,15 @@ from __future__ import annotations
 
 import json
 import math
+import threading
+from dataclasses import replace
 from typing import Callable, Optional
 
 from core.bridge import battery_policy, translate
 from core.bridge.hitl import parse_hitl_request
 from core_features.command.arbitration import Mode
 from core_features.command.manager import Twist as CoreTwist
+from core_features.docking.bay_guards import rear_band_gap
 from core_features.line_follow import LineFollowMode, LineObservation
 from core_features.line_follow.clearance import front_clearance as _front_clearance
 from core_features.line_follow.clearance import scan_points as _scan_points
@@ -28,10 +31,11 @@ from core_features.line_follow.clearance import return_scan_view as _return_scan
 from core_features.line_follow.crosswalk.gate import scan_rays
 from core_features.line_follow.model import SOURCE_FUTURE_TOLERANCE_S
 from core_features.vision import accept_preview
+from core_features.docking import bay_scan_pose
 from core_features.docking.lidar_v import DockVSpec, detect_dock_v, lidar_v_payload
 from core_features.docking.model import DockPhase
 from core_common.protocol.lane_containment import LaneContainmentEvidence
-from core_common.robot_body import inside_body
+from core_common.robot_body import RobotBody, inside_body
 
 Warn = Callable[[str], None]
 
@@ -193,6 +197,72 @@ def rear_dock_scan(services, sample, *, received_at: float) -> None:
         return
 
 
+def bay_body_scan(services, sample, *, received_at: float) -> None:
+    """D-1013 칸 접근 중: 짐칸 포함 몸으로 제자리 회전 판정(D-424 rotation_check)과 앞뒤 곧은 여유를
+    도킹에 넣는다 — 칸 회전·칸 줄 전진은 이것이 비어 있다고 할 때만 움직인다(2026-11-18 옆 칸 접촉).
+    판정을 못 하면 넣지 않는다: 도킹은 낡은 판정을 '없음'으로 읽어 멈춘다."""
+    try:
+        docking = services.docking
+        overhang = docking.body_scan_rear_overhang()
+        if overhang is None:
+            return
+        config = services.line_follow.config
+        body = RobotBody(front_x_m=config.body_front_x_m, rear_x_m=config.body_rear_x_m,
+                         half_width_m=config.body_half_width_m,
+                         rotation_radius_m=config.body_rotation_radius_m,
+                         lidar_x_m=config.body_lidar_x_m, lidar_forward_deg=config.lidar_forward_deg,
+                         margin_m=config.obstacle_body_margin_m)
+        rear = min(body.rear_x_m, -overhang)
+        body = replace(body, rear_x_m=rear, rotation_radius_m=max(
+            body.rotation_radius_m, math.hypot(rear, body.half_width_m), body.front_x_m))
+        view = body.scan_view(sample, forward_deg=config.lidar_forward_deg,
+                              self_mask=config.lidar_self_mask)
+        kind, _ = body.rotation_check(view)
+        # No return at all is not a clear way: report a zero front gap so a straight forward drive stops too.
+        front = body.translation_gap(view.points) if view.points else 0.0
+        # The reverse into the bay is judged on a narrow strip straight behind the tray tip: a neighbour's body beside
+        # the strip must not read as 0 (None = nothing in the strip = this check does not block).
+        rear_gap = rear_band_gap(view.points, rear)
+        docking.note_body_scan(kind, front, rear_gap, received_at - _scan_lag_s(sample))
+        docking.note_bay_scan_sample(sample, _scan_lag_s(sample))               # the turn watch matches consecutive scans (bay_turn_watch.py)
+        seat = docking.bay_seat_gap_request()
+        if seat is not None:
+            # the stored seated scan through the same body filter and the same strip: its rear gap is the stop-face reference
+            ref_view = body.scan_view(seat[1], forward_deg=config.lidar_forward_deg, self_mask=config.lidar_self_mask)
+            docking.note_bay_seat_gap(seat[0], rear_band_gap(ref_view.points, rear), ref_view.points)
+        request = docking.bay_scan_request()
+        if request is not None:
+            _match_bay_scan(docking, body, config, view.points, request[1], request[0],
+                            step=request[3] if len(request) > 3 and request[2] == "turn" else None,
+                            near=request[3] if len(request) > 3 and request[2] in ("near", "track") else None,
+                            track=len(request) > 3 and request[2] == "track")
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return
+
+
+def _match_bay_scan(docking, body, config, live_points, reference, request_id, step=None, near=None, track=False) -> None:
+    """The robot's pose in the bay frame by LiDAR, once per zone check, off the scan thread (a few hundred ms of numpy).
+
+    The reference scan goes through the same body filter as the live one. Any failure answers None: the zone
+    check then keeps the map path (bay_scan_pose.py)."""
+    def run():
+        error = None
+        try:
+            ref_view = body.scan_view(reference, forward_deg=config.lidar_forward_deg, self_mask=config.lidar_self_mask)
+            if track:
+                match = bay_scan_pose.locate_track(ref_view.points, live_points, near)
+            elif near is not None:
+                match = bay_scan_pose.locate_near(ref_view.points, live_points, near)
+            elif step is not None:
+                match = bay_scan_pose.locate_step(ref_view.points, live_points, step)
+            else:
+                match = bay_scan_pose.locate(ref_view.points, live_points)
+        except Exception as exc:                           # noqa: BLE001 - the map path is the answer to anything
+            match, error = None, "%s: %s" % (type(exc).__name__, exc)
+        docking.note_bay_scan_match(match, error=error, request_id=request_id)
+    threading.Thread(target=run, name="bay-scan-pose", daemon=True).start()
+
+
 def _scan_lag_s(sample) -> float:
     """Seconds the scan waited between its stamp and this callback (queue + transport); 0 if unprovable.
 
@@ -209,6 +279,7 @@ def front_clearance(services, sample, *, received_at: float) -> None:
     D-395 P2-7 미션도 같은 표본을 받는다(정면 여유는 미션이 필요할 때만 잰다). 후진 충전소의
     V 표지도 같은 표본에서 찾는다(D-972, 도킹이 찾는 동안만)."""
     rear_dock_scan(services, sample, received_at=received_at)
+    bay_body_scan(services, sample, received_at=received_at)
     mission = services.loc_mission
     if mission is not None:
         mission.observe_scan(sample)

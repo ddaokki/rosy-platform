@@ -53,7 +53,8 @@ class DockType(BaseModel):
     staging: bool = True                # False: Nav2 스테이징 없이 진입 회전부터
     # pose: 도크 좌표계 정렬 접근. rear: 후진 충전소(D-950 후속) — LiDAR V 표지로 레일 입구
     # 밖에서 맞추고 레일 안은 각속도 0 으로 곧게 후진한다(`rear_phases.py`).
-    approach: Literal["bearing", "pose", "rear"] = "bearing"
+    # line: 충전 칸 분홍 유도선(D-1013) — 선을 가상 도크로 보고 후진 폐루프로 맞춘다(`bay_phases.py`).
+    approach: Literal["bearing", "pose", "rear", "line"] = "bearing"
     settle: Literal["agent", "pose"] = "agent"         # pose: 접점 없이 포즈로 정착
     tag_offset_m: Optional[float] = None  # 주차점 → 태그 중심, 도크 축 방향 (pose 접근)
     acquire_creep_m: float = 0.0        # 태그가 안 보일 때 주차점 쪽으로 기어갈 거리
@@ -65,6 +66,13 @@ class DockType(BaseModel):
     rail_entry_m: float = 0.45          # 여기까지 오기 전에 정렬을 끝낸다(바퀴가 레일 입구에 닿기 전)
     rear_align_tolerance_m: float = 0.010
     rear_align_tolerance_rad: float = 0.035
+    # 저배터리 자동 복귀(manager.on_battery_level). None: 칸 접근(line)은 끔, 나머지는 켬.
+    auto_return: Optional[bool] = None
+
+    @property
+    def battery_return(self) -> bool:
+        # rear (Fleet-taught bays, robot-frame pose) and line docks start alone only when told to (2026-11-18 map panel)
+        return self.auto_return if self.auto_return is not None else self.approach not in ("line", "rear")
 
     @field_validator("staging_offset_m")
     @classmethod
@@ -111,6 +119,21 @@ class DockType(BaseModel):
             raise ValueError("rear alignment tolerances must be positive")
         return self
 
+    @model_validator(mode="after")
+    def _line_is_consistent(self) -> "DockType":
+        # 칸 유도선(D-1013): 선 관측은 CAMERA_LINE 소스의 dock/observation 으로 온다.
+        if self.approach != "line":
+            return self
+        if self.detector != "camera_line":
+            raise ValueError("a line approach needs the camera_line detector")
+        if not self.staging or self.settle != "agent":
+            raise ValueError("a line approach stages by Nav2 and settles by charge")
+        # 스테이징에서 제자리 180° 회전한다: 칸 입구에서 0.30 m 안쪽이면 옆 칸 로봇에 닿는다
+        # (짐칸 돌출 126 mm 가정: 0.20 m 33 mm·0.30 m 171 mm, 2026-11-18 패널).
+        if self.staging_offset_m < 0.30:
+            raise ValueError("a line approach turns at staging: staging_offset_m must be >= 0.30")
+        return self
+
 
 class DockInstance(BaseModel):
     """도크 개체. 포즈는 맵 좌표계이며 teach-by-docking 으로 기록된다."""
@@ -129,6 +152,23 @@ class DockInstance(BaseModel):
     def _id_required(cls, value: str) -> str:
         if not value or not value.strip():
             raise ValueError("dock id required")
+        return value
+
+    @field_validator("metadata")
+    @classmethod
+    def _reference_scan_is_a_scan(cls, value: dict) -> dict:
+        """An optional seated LiDAR scan (bay_scan_pose.py): the raw scan, bounded. Anything else is refused at the door."""
+        scan = value.get("reference_scan")
+        if scan is None:
+            return value
+        ranges = scan.get("ranges") if isinstance(scan, dict) else None
+        if not isinstance(ranges, list) or not 60 <= len(ranges) <= 2000:
+            raise ValueError("reference_scan needs 60..2000 ranges")
+        for key in ("angle_min", "angle_increment", "range_min", "range_max"):
+            if isinstance(scan.get(key), bool) or not isinstance(scan.get(key), (int, float)) or not math.isfinite(scan[key]):
+                raise ValueError(f"reference_scan.{key} must be a finite number")
+        if any(r is not None and (isinstance(r, bool) or not isinstance(r, (int, float))) for r in ranges):
+            raise ValueError("reference_scan ranges are numbers or null")
         return value
 
     def staging_pose(self, offset_m: float) -> Pose2D:
@@ -168,6 +208,10 @@ class DockDatabase:
         self._path = Path(path) if path is not None else None
         self._types: dict[str, DockType] = {}
         self._docks: dict[str, DockInstance] = {}
+        # Set by the manager: docks added or taught are stamped with the identity of the map frame (metadata["map_epoch"] = map_id). A bay-row
+        # dock whose stamp differs from the frame now is refused by dock() (MAP_FRAME_CHANGED) until it is taught again. Blind when the map id
+        # does not change across a SLAM restart: the LiDAR/map mismatch check of the zone phase is the second guard.
+        self.frame_key = None            # callable -> the identity of the map frame now (map_id, e.g. "occupancy:..."), or None when unknown
         self._load()
 
     @classmethod
@@ -226,9 +270,16 @@ class DockDatabase:
             # 기종을 모르면 어떤 검출기를 쓸지 고를 수 없다.
             raise DockError("UNKNOWN_DOCK_TYPE",
                             f"dock type '{dock.type}' is not registered")
+        dock = self._stamped(dock)
         self._docks[dock.id] = dock
         self._save()
         return dock
+
+    def _stamped(self, dock: DockInstance) -> DockInstance:
+        key = self.frame_key() if callable(self.frame_key) else None
+        if key is None:
+            return dock
+        return dock.model_copy(update={"metadata": {**dock.metadata, "map_epoch": str(key)}})
 
     def get(self, dock_id: str) -> DockInstance:
         dock = self._docks.get(dock_id)
@@ -251,7 +302,7 @@ class DockDatabase:
         줄자로 SLAM 맵 좌표를 재서 쓸 만한 값이 나오지 않는다. 그리고 이렇게
         기록하면 포즈가 나중에 복귀에 쓸 바로 그 맵과 자기모순 없이 일치한다.
         """
-        taught = self.get(dock_id).taught_at(x=x, y=y, yaw=yaw, map_id=map_id)
+        taught = self._stamped(self.get(dock_id).taught_at(x=x, y=y, yaw=yaw, map_id=map_id))
         self._docks[dock_id] = taught
         self._save()
         return taught

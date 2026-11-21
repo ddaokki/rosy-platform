@@ -10,7 +10,41 @@
 
 | ID | 제목 | Status |
 |---|---|---|
-| D-1011 | 공급암 S와 적재 셀(A·B) 사이 컨베이어 끝 인계는 Fleet이 관측으로 판단한다: 판정기는 관측 생산자, 셀 grasp 성공 이벤트와 컨베이어 끝 빈 관측이 모두 있어야 다음 하역. [전문](../adr/D-1011-omx-supply-conveyor-handoff-observation.md) | Proposed (2026-11-16, 사용자 요청; 문서만, 구현 없음. 최종 승인은 관제(fleet)·OMX 담당) |
+| D-1061 | 기록은 번호 없는 조각으로 내고, API 번호·머리 줄·CONTRACT·Log 행은 기록 봇이 쓴다(Merge Queue 충돌 제거, D-1054 4·5항·D-510 API 부분 개정). [전문](../adr/D-1061-records-fragments-merge-queue.md) | Accepted (2026-11-21, 사용자 방향 승인) |
+| D-1059 | Merge Queue는 PR의 녹색 실행과 트리가 같으면 guard 묶음만 다시 돈다(D-762 큐 재시험 범위 개정, 변수 `ROSY_QUEUE_DELTA`, 기본 꺼짐). [전문](../adr/D-1059-merge-queue-retests-what-changed-since-the-pr-run.md) | Accepted (2026-11-21, 사용자 결정) |
+| D-1058 | CORE 실행기 기본값을 events로 바꾼다(D-953 후속 3 개정). 되돌리기는 `ROSY_CORE_EXECUTOR=threaded` drop-in. [전문](../adr/D-1058-core-events-executor-default.md) | Accepted (2026-11-20, 사용자 결정; 정지 상태 실측·Gazebo 확인, 주행 확인 남음) |
+| D-1055 | PR + Merge Queue를 유일한 병합 경로로 하고 land.py 착지를 은퇴한다(D-868 개정). [전문](../adr/D-1055-pr-merge-queue-only-merge-path-land-retired.md) | Accepted (2026-11-20, 사용자 결정) |
+| D-1052 | 셀프 리뷰 1급 지원, 블로킹 FULL 폐지(Zero-FULL), Merge Queue 직행. [전문](../adr/D-1052-self-review-and-zero-full-ci.md) | Accepted (2026-11-19, 사용자 결정) |
+| D-1035 | 셀 팔 리스, Calibration 보정 작업 API, AI 판정 기록으로 팔 incident 해제(D-971 해제 주체 변경). [전문](../adr/D-1035-calibration-arm-lease-jobs-and-ai-incident-assessment.md) | Accepted (2026-11-17, 사용자 결정; 배포·실물 수용 별도) |
+| D-1024 | OMX 학습 정책의 실물 입회 시험을 하루 안에 연다 — D-793 단계를 줄이되 장치 한계·정지·두 사람 확인은 그대로 둔다. [전문](../adr/D-1024-omx-learned-policy-supervised-real-trial-fast-track.md) | Accepted (2026-11-14, 사용자 지시; 구현·원격 시험, 실물 수용 없음) |
+| D-1034 | 원격·분리 제어 유닛의 중앙 Rosy Account 연동, 터널 브리지, 기계 토큰 분리 및 공용 브라우저 세션. [전문](../adr/D-1034-paired-control-unit-central-account-wiring.md) | Accepted (2026-11-15, 사용자 결정; `cell-a`↔`rosy-fleet-r` 실물 연동 검증·`shared/web` 통합 반영, 서명 compose 템플릿·R 이미지 갱신 별도) |
+| D-1037 | 착지 시험 선택: 모듈 시험 디렉터리는 import 폐포로 좁히고, 꽉 찬 시험 PC·줄어드는 대기열은 기다린다. [전문](../adr/D-1037-land-speed-import-closure-and-pool-waits.md) | Proposed (2026-11-17, 사용자 지시; 원격 시험·선택 크기 실측만, 실제 착지 시간 단축은 며칠 측정 뒤) |
+| D-1033 | OMX 1팔·2팔 공통 프로필 정본, 양팔 실행·Fine 탑재 경계 및 카메라 투영 디지털 트윈 운영 규격. [전문](../adr/D-1033-omx-per-arm-profile-bimanual-and-twin-plan.md) | Proposed (2026-11-15, 사용자 지시 + Gemini 4 Hydrogen · GLM-5.3 2라운드 패널 합의; 실물 측정·카메라 복구 및 증분 B·Fine 구현 별도) |
+| D-990 | Monitoring 화면의 Rosy Account 로그인. [전문](../adr/D-990-monitoring-account-receiver.md) | Accepted (2026-11-07, 사용자 지시; Account client 등록·배포·현장 수용 별도) |
+| D-992 | 장비 등록과 Rosy Account 연동. [전문](../adr/D-992-device-enrollment-account-link.md) | Accepted (2026-11-07, 사용자 지시; 현장 활성화·실물 수용 별도) |
+| D-996 | 셀 사실은 항만 사건 4개로만 Harbor에 가고, 화물 신원은 판독값으로만 맞춘다 — S load는 Fleet ARM_TRANSFER 제안, container_tag 100~199, R relay는 직계 셀만. [전문](../adr/D-996-harbor-port-events-and-intake-identity.md) | Proposed (2026-11-08, 사용자 결정 D1~D7; 시뮬레이션 프로필 구현, 실물·마커 판독률 수용 전) |
+| D-998 | 전환 전 알림 전달의 HTTP·기계 자격·독립 원장. [전문](../adr/D-998-notification-delivery-http-journal.md) | Accepted (2026-11-08, D-997 단계별 구현 지시; 배포·발송 owner 전환·실제 채널 수용 별도) |
+| D-1004 | Calibration 화면은 Account 로그인으로 열고, 실측 요청의 답은 calibration.operate가 한다. [전문](../adr/D-1004-calibration-screen-and-operate-capability.md) | Accepted (2026-11-09, 사용자 결정; 구현·시험, 배포·HTTPS·실계정 수용은 별도) |
+| D-1005 | 속도 한도는 서명된 상한 안에서 운영자가 정하고, 봉인된 측정 속도를 넘지 못한다. D-986의 "속도·이동 한도는 바꾸지 않는다"를 개정한다. [전문](../adr/D-1005-speed-limits-operator-settable-under-signed-ceiling.md) | Accepted (2026-11-09, 사용자 지시; 코드·호스트 시험까지, 실물 수용은 아직 없다) |
+| D-1011 | 팔 셀 식별자를 CELL-A/cell-a에서 ARM-CELL/arm-cell로 바꾼다 — 입력은 구 id를 별칭으로 받고, 원장은 감사와 함께 한 번 재작성한다. [전문](../adr/D-1011-arm-cell-identifier-rename.md) | Accepted (2026-11-10, 사용자 결정; 코드·시험·호스트 스크립트, 실제 호스트 전환·현장 수용 별도) |
+| D-1032 | OMX 두 팔 집기 정책(`omx_two_arm_policy`) CORE 계약 정렬 — `--no-goal` 기본 경로 및 평가 시 `temporal_ensemble_coeff` 강제 덮어쓰기 제거. [전문](../adr/D-1032-omx-two-arm-grasp-policy-no-goal-no-eval-ensemble.md) | Proposed (2026-11-15, Phase A 시뮬 진단 패치·평가 대기; Phase B 재학습·실물 승격 별도) |
+| D-1036 | 게시 증거를 야간 FULL에서 얻는다 — 야간 착지 기록·최근 야간 조상 유지·빨간 CI 재실행 한 번. [전문](../adr/D-1036-publish-evidence-from-nightly-full.md) | Proposed (2026-11-17) |
+| D-1038 | 게시 PR 예약 병합·review-gate 추가 전용 면제·긴급 차선 (2026-11-17 사용자 승인). [전문](../adr/D-1038-scheduled-publish-merge-review-gate-append-only-and-urgent-lane.md) | Proposed (2026-11-17) |
+| D-1051 | Pinky 미세 재정차 `POST /api/v1/motion/repark`(rotate_to·nudge 미션 조합, 옆 ≤ 0.06·앞뒤 ≤ 0.10 m, 0.023 m/s·0.09 rad/s)와 Fleet REQUESTED 요청 실행·닫기. [전문](../adr/D-1051-pinky-fine-repark-motion.md) | Proposed (2026-11-19, 사용자 결정) |
+| D-1043 | 보기 전용도 Fleet 전체 비상 정지(`/api/fleet/estop`)를 누른다 — 해제·재가동은 그대로 운영자. [전문](../adr/D-1043-viewer-may-press-the-fleet-site-estop.md) | Accepted (2026-11-18, 사용자 결정) |
+| D-1039 | 설정된 AI assessor 서비스 자격은 지정된 팔의 안전한 incident(접혀 토크 OFF로 끝나고 신호가 없거나 주차 중 부하 정지뿐인 것)만, 팔마다 하루 한 번 기계 해제로 표시해 해제한다. 사람 해제는 그대로. [전문](../adr/D-1039-ai-assessor-kind-limited-incident-clear.md) | Accepted (2026-11-17, D-1035 사용자 결정; 구현·원격 시험, 배포·토큰 발급·실물 수용 별도) |
+| D-1046 | SLAM이 무너지면 Fleet 사이트 벽 지도(사이트 좌표)로 자동 전환 — 정지 먼저, 부팅당 한 번, SLAM 복귀 없음, 첫 자세는 loc_assist 후보와 천장 카메라 180° 판정. [전문](../adr/D-1046-slam-fallback-to-the-site-wall-map.md) | Accepted (2026-11-18, 사용자 결정 "무조건 자동전환"; 실물 수용 별도) |
+| D-1047 | 셀 S 자동화: 카메라가 하역 끝을 정하고(개수 입력 없음) 하역 판정이 맞으면 Pinky가 사이트 출구로 자동 출발, 통신 끊김으로 끝나 토크 OFF로 쉬는 팔 사건은 셀이 바로 기계 해제(D-1039 개정: 종류 추가, 하루 세 번). [전문](../adr/D-1047-cell-s-automatic-departure-and-link-failure-clear.md) | Accepted (2026-11-19, 사용자 결정; 구현·원격 시험, 배포·실물 수용 별도) |
+| D-1048 | 뻗은 채 멈춘 팔은 위 카메라로 확인한 막히지 않은 길(park, 어깨 회전 우회, unwedge)로 스스로 접고, home 3단위 안·토크 0을 잰 증거로 assessor가 해제(래치·감김은 사람). [전문](../adr/D-1048-automatic-fold-of-a-held-extended-arm.md) | Accepted (2026-11-19, 사용자 결정; 구현·원격 시험, 셀 설정·첫 입회 수용 별도) |
+| D-1021 | ROSY 공통: 값마다 소유자 하나, 신원은 Account, 배치는 비공개 현장 배치 지도 — 다섯 층·정본 표·변경 절차·완료 네 상태. [전문](../adr/D-1021-one-owner-per-value-identity-in-account-placement-in-site-map.md) | Accepted (2026-11-13, 사용자 승인; 일부 구현·운영 수용 별도) |
+| D-1017 | peer 위치 공유로 지도 자세 앵커 보강 — 카메라·운영자 핀 뒤에서만, 첫 앵커는 DEGRADED. [전문](../adr/D-1017-peer-sighting-map-pose-anchor.md) | Proposed (2026-11-11, 사용자 지시; 구현·원격 시험, 현장 수용 없음) |
+| D-1022 | 기체 SLAM 지도와 현장 지도의 결속 — 실제로 읽은 격자(`map_grid_id`)·현장 지도 버전에 묶인 승인 변환, 벽에서 마커 없이 제안, 켜진 현장의 free 목표는 결속으로만. [전문](../adr/D-1022-robot-map-binding.md) | Proposed (2026-11-14, 사용자 지시; 호스트 시험까지, 실물 미수행) |
+| D-1019 | OMX 운반은 도착지에 자리가 없으면(팔이 움직이기 전 멈춤) 설정에 선언된 대체 도착지로 자동으로 옮긴다 — Gate·D-911은 그대로. [전문](../adr/D-1019-omx-carry-redirects-to-declared-alternate-destinations.md) | Accepted (2026-11-13, 사용자 결정; 코드·원격 시험, 실물 수용 없음) |
+| D-1029 | 저전력 충전 복귀: 경고(20 %)에서 Fleet이 충전 칸 앞으로 Nav2로 데려가고, trip lease `purpose: charge_return` 동안 CORE는 10 % 정지를 미루고(5 % 그대로) 0.10 m/s로 상한한다. 칸 앞에서 사람이 꽂는다. [전문](../adr/D-1029-low-battery-fleet-charge-return.md) | Proposed (2026-11-14, 사용자 결정; 호스트 시험까지, 실물 수용 없음) |
+| D-1016 | 등록 로봇 30일 비활동 «삭제 예정» 표시 — 비활성은 토큰 만료 그대로, 해제는 이름 있는 운영자만. [전문](../adr/D-1016-enrollment-idle-removal-pending.md) | Proposed (2026-11-11, 사용자 방침; 구현·호스트 시험, 현장 수용 없음) |
+| D-1015 | OMX 모방학습 대비 실행 속도 병목과 지터링 해소를 위한 시간적 앙상블·동역학 가감속·연속 청크 스트리밍 아키텍처. [전문](../adr/D-1015-omx-imitation-speed-parity-temporal-ensembling-and-kinodynamic-streaming.md) | Accepted (2026-11-11, 사용자 지시; OMX 어댑터·가드·청크 실행기·서보 하드웨어 프로파일 구현·호스트/원격 시험·실물 팔 배포 반영) |
+| D-1014 | OMX 통합 구역·3차원 좌표(AreaXYZ) 체계 및 ROSY 미들웨어 → rosy-cell 적층 지시 계약. [전문](../adr/D-1014-unified-area-xyz-coordinate-directive-from-middleware-to-cell.md) | Accepted (2026-11-11, 사용자 확인; 미들웨어 좌표·지시 계약, rosy-cell 실행기, 호스트·실물 3단 적층 검증 포함) |
+| D-1013 | 충전 칸 pit-in·pit-out은 분홍 유도선 카메라 폐루프다 — 맵 좌표는 교차점까지, 끊김은 예측기·게이트·코스트 예산으로 막는다 (D-941·D-950 후보 채택). [전문](../adr/D-1013-charge-bay-pink-line-pit-flow.md) | Accepted (2026-11-10, 사용자 토론으로 구조 확정; 키네마틱 시뮬 게이트 통과 — 권장 이득과 구현 조건은 9항, Gazebo·실물 수용·Safety-Review는 별도) |
 | D-1009 | CORE는 pass/stop 점 경로를 한 번에 받아 stop 점에서만 서고, 막힘은 이동을 유지하며 재계획한다. [전문](../adr/D-1009-core-route-drive-pass-and-stop.md) | Accepted (2026-11-10, 사용자 지시; SOURCE·Gazebo SIM까지, 기체 적용·실물 주행 없음, Fleet 연동은 다음 단계) |
 | D-1008 | 몸 주변 안전지대는 실제 진행 방향만 지킨다: 후진 사람 확인 삭제, 제자리 회전은 몸이 돌아 들어가는 쪽만. [전문](../adr/D-1008-heading-only-safety-zone.md) | Accepted (2026-11-09, 사용자 지시; CORE 구현·호스트 시험, 하드웨어 worker 회전 게이트와 실물 적용은 별도) |
 | D-1007 | 카메라 위치에 관계없이 맞추기의 첫 걸음 — 로봇 대응점으로 검토용 보정 후보(유효 구역=대응점 껍질)를 만든다, 오프라인·적용 없음. [전문](../adr/D-1007-robot-driven-calibration-candidates.md) | Accepted (2026-11-09, 사용자 지시; SOURCE·호스트 시험까지, 현장 수용 없음) |
@@ -30,7 +64,7 @@
 | D-993 | Account 가입·권한 요청. [전문](../adr/D-993-account-access-requests.md) | Accepted (2026-11-07, 사용자 요청; 구현·시험의 수용이며 배포·현장 수용은 별도) |
 | D-987 | 공통 서비스의 정의와 카탈로그. [전문](../adr/D-987-common-services-catalog.md) | Accepted (2026-11-07, 사용자 지시; 서비스 배포·현장 수용 별도) |
 | D-973 | 검수 작업공간의 명시적 관리자 클래스 개정. [전문](../adr/D-973-explicit-managed-review-class-revisions.md) | Accepted (2026-11-03, 사용자 요청; 실제 클래스 변경·재검수 수용 별도) |
-| D-977 | `device_trial`에서 승인된 ARM 이송(`arm-transfers`)을 단일 팔 하달로 잇는다 — 설계 초안(기명 현장 운영자 확인은 `operator_attested`로 구분) | 부분 Accepted(Fleet 쪽 개방), owner 목표 수락은 Proposed |
+| D-977 | `device_trial`에서 승인된 ARM 이송(`arm-transfers`)을 단일 팔 하달로 잇는다 — 설계 초안(기명 현장 운영자 확인은 `operator_attested`로 구분) | 부분 Accepted(Fleet 쪽 개방), owner 목표 수락·하달 전 운영자 확인 Accepted(2026-11-17), 위임 종류는 Proposed |
 | D-985 | 접속된 Pinky는 언제나 최신 payload로 스스로 올라간다: 봉인은 hold가 아니고, 이미지·미분류 경로와 꺼진 기체, 시작하지 않은 카나리가 배달을 멈추지 않으며 OS Release는 게시만 한다. [전문](../adr/D-985-pinky-always-self-updates-to-latest-payload.md) | Accepted (2026-11-07) |
 | D-986 | 항법 승인은 측정이 같으면 새 릴리스로 이어지고, 로그인한 운영자가 API로 끝낸다. [전문](../adr/D-986-navigation-approval-flow-and-motion-fingerprint.md) | Accepted (2026-11-07) |
 | D-982 | 현장마다 다른 운영 규칙은 데이터 문서 하나로 두고, 가정 상태로 "감·대기·거절"을 미리 묻는다. [전문](../adr/D-982-site-operating-rules-document-and-decision-api.md) | Proposed (2026-11-07, 사용자 요청; 1·2단계 구현, 시뮬·실물 수용 없음) |
@@ -985,6 +1019,7 @@
 | D-915 | Immutable physical evidence export with measured joint provenance | Accepted |
 | D-916 | Atomic raw source stamps on validated OMX joint snapshots | Accepted |
 | D-945 | 모든 표면이 같은 뼈대를 쓰는 자리 규칙 | Accepted |
+| D-1012 | OMX 시뮬레이션·학습 파이프라인은 Stage 1(MuJoCo 기하·비전·ACT 학습) → Stage 2(Isaac Sim PhysX 접촉·슬립·안착 확증) 직렬 2단계로 잇고, Gazebo는 별도 ROS 2 실행 계약 점검 트랙으로 분리한다 | Accepted (2026-11-10, 사용자 결정; 코드·단위 시험 반영, 실물 수용 별도) |
 
 ## D-628 — CORE Drive 출력과 복구의 현재 근거
 

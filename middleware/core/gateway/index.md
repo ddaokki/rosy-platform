@@ -75,8 +75,8 @@
 
 ## 최근 기록
 
-- 2026-11-09 · e94b732208 · D-922 추가 결정 — Pinky 상황 표정 8종
-- 2026-11-09 · 3d550f49ce · D-922 구현 검증 및 기록 항목 정정
-- 2026-11-09 · 79ebad2111 · D-922 Pinky 표정·시선·후면 LED 구현
-- 2026-11-08 · 6160ccf28e · fix(core): Nav2 무응답 목표 보고
-- 2026-11-08 · uncommitted · feat(core): 로봇 화면에서 사람 부탁에 답하기
+- 2026-11-20 · uncommitted · docs(core): events 실행기 주행 확인 기록 (D-1058)
+- 2026-11-20 · uncommitted · feat(core): CORE 실행기 기본값 events (D-1058)
+- 2026-11-14 · uncommitted · 충전 복귀 lease와 10 % 미룸 (D-1029)
+- 2026-11-14 · uncommitted · nudge_backward 시험
+- 2026-11-14 · uncommitted · 상태 표시등 설정 영속 인계

@@ -61,13 +61,13 @@ def test_legacy_callers_use_the_installed_functions(monkeypatch):
     runner = importlib.import_module("chunk_runner")
     teacher = importlib.import_module("teach_trajectory")
     legacy_profile = importlib.import_module("motion_profile")
-    for name in ("load_library", "transit_path", "park_path", "too_fast"):
+    for name in ("load_library", "transit_path", "park_path", "chain_path", "too_fast"):
         assert getattr(runner, name) is getattr(chunks, name)
     assert teacher.too_fast is chunks.too_fast
     assert runner.NAMES is teacher.NAMES is chunks.NAMES
     assert runner.TRANSIT is chunks.TRANSIT
     assert runner.PARK_SPEED == teacher.GUARD_UNITS_PER_S == chunks.GUARD_UNITS_PER_S
-    for name in ("trapezoid", "progress", "smooth", "retime"):
+    for name in ("trapezoid", "progress", "eased", "eased_progress", "flow", "blend_chunks", "smooth", "retime"):
         assert getattr(legacy_profile, name) is getattr(profile, name)
 
 
@@ -138,3 +138,16 @@ assert Path(installed_profile.__file__).is_relative_to(root)
     result = subprocess.run([sys.executable, "-I", "-c", script, str(ROOT), config["smoke"]],
                             cwd=stage, env=env, text=True, capture_output=True, timeout=20)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_folded_park_lifts_the_elbow_before_a_large_wrist_turn():
+    """2026-11-20 arm_a: folded, the long wrist camera hit the arm at roll +18..20 until the elbow was lifted first."""
+    chunks = importlib.import_module("omx_adapter.chunk_library")
+    home = [0.0, -60.0, 50.0, 45.0, 10.0, 46.6]
+    frames = chunks.park_path([0.0, -60.0, 50.0, 45.0, 40.0, 46.6], home, 46.6, 30)
+    turning = [f for f in frames if 11.0 < f[4] < 39.0]
+    assert turning and all(f[2] <= 40.5 for f in turning)
+    assert frames[-1] == pytest.approx(home)
+    small = chunks.park_path([0.0, -60.0, 50.0, 45.0, 18.0, 46.6], home, 46.6, 30)
+    assert min(f[2] for f in small) >= 49.9
+

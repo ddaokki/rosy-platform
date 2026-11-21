@@ -37,11 +37,31 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cell_decisions  # noqa: E402
 import push_replay  # noqa: E402
+from omx_incident_fleet import (  # noqa: E402
+    INCIDENTS,
+    _bridge_environ,
+    _effectively_held,
+    default_token_file,
+    evidence_of,
+    held,
+    hold_file,
+    hold_path,
+    incidents_dir,
+    keep_hold,
+    label_box,
+    link_for,
+    outbox,
+    report_for,
+    send,
+    upload_evidence,
+)
+
+from omx_incident_reading import rows, stop_reading  # noqa: E402  (split for size; names kept here)
+from omx_incident_auto import _fault_kind, auto_clear, launch_auto_fold, note_auto_clear  # noqa: E402
 
 HW_BITS = {1: "input voltage", 4: "overheating", 8: "motor encoder", 16: "electrical shock", 32: "overload"}
 REBOOTABLE = 1 | 32       # a latch the cause of which is load or supply, not heat or damage
 HOME_TOL = 3.0            # units: the runner's SETTLE_TOL
-INCIDENTS = Path("incidents")
 STILLS = INCIDENTS / "stills"  # <arm>-<camera>.jpg, kept by the carry at a stop no fault record covers (cell_hooks.stills)
 
 
@@ -49,126 +69,10 @@ def bits(code: int) -> list[str]:
     return [name for bit, name in HW_BITS.items() if code & bit]
 
 
-def incidents_dir() -> Path:
-    """The one place holds and the outbox live (under the cell's lock root, not the recording directory)."""
-    from joint_tune import lock_root
-
-    return lock_root() / "incidents"
-
-
-def hold_path(arm: str) -> Path:
-    return incidents_dir() / f"HOLD-{arm}.json"
-
-
-def hold_file(arm: str) -> Path | None:
-    """The hold file of `arm` that exists: here, else one an older version left in the working directory."""
-    return next((p for p in (hold_path(arm), INCIDENTS / f"HOLD-{arm}.json") if p.is_file()), None)
-
-
-def outbox(arm: str) -> list[Path]:
-    """Unsent reports: this cell's outbox plus any an older version left in the working directory."""
-    return sorted(incidents_dir().joinpath("outbox").glob(f"{arm}-*.json")) + sorted(
-        (INCIDENTS / "outbox").glob(f"{arm}-*.json"))
-
-
-def held(arm: str) -> str | None:
-    """Why the next session of `arm` must not start according to the local copy of the hold, or None."""
-    path = hold_file(arm)
-    return json.loads(path.read_text())["reason"] if path else None
-
-
-def keep_hold(arm: str, reason: str, incident_ids=(), source="local") -> None:
-    hold_path(arm).parent.mkdir(parents=True, exist_ok=True)
-    hold_path(arm).write_text(json.dumps({"reason": reason, "incident_ids": list(incident_ids), "source": source,
-                                          "since": time.strftime("%Y%m%dT%H%M%S")}))
-
-
-def link_for(arm: str):
-    """The Fleet channel of this arm from the environment, or None (not configured or not usable here)."""
-    import os
-
-    here = Path(__file__).resolve()
-    for extra in (here.parents[3] / "contracts/foundation", here.parents[3] / "operations/overhead"):
-        if extra.is_dir() and str(extra) not in sys.path:
-            sys.path.append(str(extra))
-    try:
-        from workcell_observation_bridge import ArmIncidentLink
-
-        return ArmIncidentLink.from_environment(arm, os.environ)
-    except (ImportError, OSError, ValueError) as exc:
-        print(f"fleet incident link unavailable: {type(exc).__name__}: {str(exc)[:120]}")
-        return None
-
-
-def label_box(arm: str) -> list[Path]:
-    """Unsent label-only reports (a guard stop a person names the cause of): they never hold the arm or block a session."""
-    return sorted(incidents_dir().joinpath("labels").glob(f"{arm}-*.json"))
-
-
-def send(arm: str, link, paths=None) -> bool:
-    """Resend the unsent reports of `arm` (each file leaves the outbox only once Fleet accepted it), then their evidence."""
-    from core_common.protocol.arm_incidents import ArmIncidentReport
-
-    for path in outbox(arm) if paths is None else paths:
-        try:
-            report = ArmIncidentReport.model_validate_json(path.read_text())
-            reply = link.post(report.model_copy(update={"source_id": link.source_id}))  # the registered source name
-        except Exception as exc:  # unreachable, refused, or a bad file: it stays and keeps the arm held
-            print(f"incident report {path.name} not sent: {type(exc).__name__}: {str(exc)[:120]}")
-            return False
-        path.unlink()
-        upload_evidence(path.with_name(path.stem + ".evidence"), reply, link)
-        if reply.hold.held:  # a label-only report alone leaves the arm free
-            keep_hold(arm, reply.hold.reason or "arm incident not cleared", reply.hold.incident_ids, "fleet")
-    return True
-
-
-def evidence_of(since: float) -> dict | None:
-    """The newest stop bundle (cell_evidence) of this session: its jaw-tip crops, then whole frames from 3 s before on,
-    at most ARM_INCIDENT_EVIDENCE_FRAMES; {"bundle", "files"} or None."""
-    from core_common.protocol.arm_incidents import ARM_INCIDENT_EVIDENCE_FRAMES
-
-    bundles = [p for p in sorted((INCIDENTS / "evidence").glob("*-stop")) if p.stat().st_mtime >= since]
-    if not bundles:
-        return None
-    manifest = json.loads((bundles[-1] / "manifest.json").read_text())
-    tips = [f["file"] for f in manifest["files"] if f["file"].endswith("-tip.jpg")]
-    whole = [f["file"] for f in sorted(manifest["files"], key=lambda f: f.get("t_rel_s", 0)) if "camera" in f
-             and f["t_rel_s"] >= -3]
-    return {"bundle": str(bundles[-1]), "files": (tips + whole)[:ARM_INCIDENT_EVIDENCE_FRAMES]}
-
-
-def upload_evidence(sidecar: Path, reply, link) -> None:
-    """Best effort, after the report: a frame Fleet did not take is left out, never resent and never a hold."""
-    import base64
-    import hashlib
-
-    from core_common.protocol.arm_incidents import ArmIncidentEvidenceFrame
-
-    if not sidecar.is_file():
-        return
-    try:  # a cut sidecar or a pruned bundle must not stop a start (refuse_if_held sends label reports first)
-        chosen = json.loads(sidecar.read_text())
-        listed = {f["file"]: f for f in json.loads((Path(chosen["bundle"]) / "manifest.json").read_text())["files"]}
-        for name in chosen["files"]:
-            try:
-                data, tip = (Path(chosen["bundle"]) / name).read_bytes(), name.endswith("-tip.jpg")
-                link.post_evidence(reply.incident_id, ArmIncidentEvidenceFrame(
-                    camera=listed.get(name, {}).get("camera") or name.removesuffix("-tip.jpg"),
-                    t_rel_s=listed.get(name, {}).get("t_rel_s", 0.0), kind="tip" if tip else "full",
-                    sha256=hashlib.sha256(data).hexdigest(), jpeg_b64=base64.b64encode(data).decode()))
-            except Exception as exc:
-                print(f"evidence {name} not sent: {type(exc).__name__}: {str(exc)[:120]}")
-    except Exception as exc:
-        print(f"evidence of {sidecar.name} not sent: {type(exc).__name__}: {str(exc)[:120]}")
-    finally:
-        sidecar.unlink(missing_ok=True)
-
-
-def refuse_if_held(arm: str | None, link=None) -> None:
-    """Before a session: resend unsent reports, ask Fleet for the hold. Fleet unreachable: refuse only on a local hold."""
+def _probe_hold(arm: str | None, link=None) -> tuple[bool, str | None]:
+    """Send pending reports, ask Fleet for hold, lift local hold on confirmed clear. Returns (held, detail)."""
     if not arm:
-        return
+        return False, None
     link = link or link_for(arm)
     if link and label_box(arm):  # label-only reports go when they can; they never decide the start
         send(arm, link, label_box(arm))
@@ -179,55 +83,47 @@ def refuse_if_held(arm: str | None, link=None) -> None:
             answer = link.hold()
         except Exception as exc:
             print(f"fleet hold unreachable: {type(exc).__name__}: {str(exc)[:120]}")
-    if answer is not None and answer.held:
+    if _effectively_held(answer):
         keep_hold(arm, answer.reason or "arm incident not cleared", answer.incident_ids, "fleet")
-        raise SystemExit(f"{arm} held for a person: {answer.reason} (clear it in the Fleet console)")
+        return True, f"{answer.reason} (clear it in the Fleet console)"
     if answer is not None and sent:
         for gone in (hold_path(arm), INCIDENTS / f"HOLD-{arm}.json"):
             gone.unlink(missing_ok=True)  # only Fleet's "not held", with nothing unsent, lifts a hold
-        return
+        return False, None
     reason = held(arm) or ("an incident report could not be sent to Fleet" if outbox(arm) else None)
-    if reason:
-        raise SystemExit(f"{arm} held for a person: {reason} (Fleet not reached; Fleet clears it)")
+    return (True, f"{reason} (Fleet not reached; Fleet clears it)") if reason else (False, None)
+
+
+def sync_hold_from_fleet(arm: str | None, link=None) -> bool:
+    """Sync local HOLD file against Fleet using machine credentials; True when cleared."""
+    return not _probe_hold(arm, link)[0]
+
+
+def refuse_if_held(arm: str | None, link=None, allow_incident: str | None = None) -> None:
+    """Before a session: resend unsent reports, ask Fleet for the hold. Fleet unreachable: refuse only on a local hold.
+    allow_incident (D-1048, cell_auto_fold's recovery session): opens only when Fleet answers that this one incident is
+    the whole hold; anything else, or Fleet out of reach, refuses as before."""
+    is_held, detail = _probe_hold(arm, link)
+    if is_held and allow_incident:
+        try:
+            answer = (link or link_for(arm)).hold()
+            if list(answer.incident_ids) == [allow_incident]:
+                return
+        except Exception as exc:  # no answer: the recovery session does not open
+            detail = f"{detail}; recovery refused: {type(exc).__name__}"
+    if is_held:
+        raise SystemExit(f"{arm} held for a person: {detail}")
 
 
 def after_session(arm: str | None, device: str | None, session=Path("session.json"), link=None) -> dict:
     """record_session's end: the pipeline with the reboot on this arm's follower. No arm name: nothing to hold."""
     if not arm:
         return {"incident": None, "reason": "no --arm"}
-    return handle(session, arm, act=reboot_latched(device) if device else None, link=link or link_for(arm))
+    from omx_incident_fleet import verify_baseline_caps
 
-
-def rows(path, since=0.0):
-    out = []
-    if path and Path(path).is_file():
-        for line in Path(path).read_text(errors="replace").splitlines():
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if row.get("t", since) >= since:
-                out.append(row)
-    return out
-
-
-def stop_reading(status: list) -> dict | None:
-    """What the 30 Hz trace says of the session's last contact stop: too fast or blocked (cell_why). 2026-11-07: an hour of guessing
-    with the answer on disk, and the explanation had no frames and no such fact."""
-    import os
-    import re
-
-    import cell_why
-
-    stops = [re.match(r"contact in (.+?):", str(r.get("error") or "")) for r in status]
-    stops = [m.group(1) for m in stops if m and m.group(1) != "park"]  # a fold refused on what it holds follows the real stop
-    path = os.environ.get("ROSY_CHUNK_TRACE")
-    if not stops or not path or not Path(path).is_file():
-        return None
-    try:
-        return {"chunk": stops[-1], **cell_why.read_motion(cell_why.last_run(cell_why.read_trace(path), stops[-1]))}
-    except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:  # a damaged trace must not lose the report
-        return {"chunk": stops[-1], "verdict": "undetermined", "why": f"trace unreadable: {type(exc).__name__}"}
+    verify = (lambda: verify_baseline_caps(device)) if device else None
+    return handle(session, arm, act=reboot_latched(device) if device else None, link=link or link_for(arm),
+                  verify_caps=verify)
 
 
 def stills_of(arm: str | None, since: float) -> list:
@@ -252,10 +148,16 @@ def facts(session: dict, home=None, arm: str | None = None) -> dict:
     faults_dir, owner = Path(session.get("motor_health_state") or ".").parent / "faults", session.get("motor_health_owner")
     kept = sorted(faults_dir.glob(f"{owner}-*.json")) if owner and faults_dir.is_dir() else []
     kept = [p for p in kept if json.loads(p.read_text()).get("session_id") == session.get("motor_health_session")]
+    n_arm = min(len(last) - 1, len(home) - 1) if (last and home and len(last) >= 6 and len(home) >= 6) else 5
+    last_row = next((r for r in reversed(status) if r.get("state")), {})
     return {"safe_end": bool(session.get("safe_end")), "latched": latched,
+            # D-1047: what core_common recomputes "rested" from (never a boolean of ours): the runner's last target and
+            # command beside its last state, home, and how many rows the short lists below were cut from
+            "home": list(home) if home else None, "last_target": last_row.get("target"),
+            "last_command": last_row.get("command"), "flagged_total": len(flagged), "fault_records_total": len(kept),
             "torque_after": session.get("torque_after") or {}, "caps_restored": session.get("caps_restored"),
-            "folded": bool(home and last and all(abs(a - b) <= HOME_TOL for a, b in zip(last[:5], home[:5]))),
-            "last_state": last, "flagged": [{k: r.get(k) for k in ("command", "error", "fault", "caught", "t")}
+            "folded": bool(home and last and all(abs(a - b) <= HOME_TOL for a, b in zip(last[:n_arm], home[:n_arm]))),
+            "last_state": last, "flagged": [{k: r.get(k) for k in ("command", "error", "fault", "caught", "person_needed", "t")}
                                            for r in flagged][-5:],
             "windup_hits": [h for arm in replay.values() for h in arm["hits"]],
             "stop_reading": stop_reading(status),
@@ -263,6 +165,7 @@ def facts(session: dict, home=None, arm: str | None = None) -> dict:
             "stops": [{k: r.get(k) for k in ("command", "error", "t")} for r in status
                       if str(r.get("error") or "").startswith("contact in ") and not str(r["error"]).startswith("contact in park")][-5:],
             "fault_records": [str(p) for p in kept],
+            "fault_record_kinds": [_fault_kind(p) for p in kept],
             "frames": ([str(p.with_name(f"{p.stem}-{v}.jpg")) for p in kept[-1:] for v in ("top", "side")]
                        or stills_of(arm, session.get("started", 0)))}
 
@@ -291,8 +194,10 @@ def decide(f: dict) -> dict:
                    and all(r.get("caught") for r in f["flagged"]))
     if caught_only:  # the runner already let go where the jaws pinched: a note, not a hold
         return {"actions": [], "hold": False, "offered": [], "reason": "jaws caught and reopened by the runner"}
-    off = all(int(v) == 0 for v in f["torque_after"].values()) and bool(f["torque_after"])
-    rebootable = [m for m, l in f["latched"].items() if l["hw_error"] and not int(l["hw_error"]) & ~REBOOTABLE]
+    off = bool(f["torque_after"]) and all(isinstance(v, int) and not isinstance(v, bool) and v == 0
+                                          for v in f["torque_after"].values())
+    rebootable = [m for m, l in f["latched"].items()
+                  if isinstance(l.get("hw_error"), int) and l["hw_error"] and not int(l["hw_error"]) & ~REBOOTABLE]
     offered = ["reboot_latched"] if rebootable and len(rebootable) == len(f["latched"]) and off and f["folded"] else []
     why = []
     if f["latched"]:
@@ -304,37 +209,19 @@ def decide(f: dict) -> dict:
     if not offered and f["latched"]:
         why.append("no automatic reboot: " + ("torque not confirmed OFF" if not off else
                                                "arm not folded at home" if not f["folded"] else "a latch that is not load or supply"))
+    if not why and not f["safe_end"]:
+        if not off:
+            why.append("torque not confirmed OFF")
+        if f.get("caps_restored") is not True:
+            why.append("caps not confirmed restored")
+        if not why:
+            why.append("unsafe session end")
     return {"actions": offered, "hold": True, "offered": offered,
             "reason": "; ".join(why) + "; a person checks the arm (jaws, contacts, wedged objects) before torque ON"}
 
 
-def report_for(source_id: str, session_id: str, f: dict, d: dict, acted):
-    """The Fleet report: measured facts without local paths, the decision, the device recovery, up to two frames."""
-    import base64
-    import hashlib
-
-    from core_common.protocol.arm_incidents import ARM_INCIDENT_FRAME_BYTES, ArmIncidentReport
-
-    plain = lambda value: json.loads(json.dumps(value, default=str))  # noqa: E731
-    shown = {k: v for k, v in f.items() if k not in ("frames", "fault_records")}
-    shown["windup_hits"] = shown["windup_hits"][:5]
-    shown["fault_records"] = [Path(p).name for p in f["fault_records"]][-3:]
-    frames = []
-    for path in f["frames"]:
-        data = Path(path).read_bytes() if Path(path).is_file() else b""
-        if data[:2] == b"\xff\xd8" and len(data) <= ARM_INCIDENT_FRAME_BYTES:  # a larger or damaged one is left out
-            frames.append({"role": Path(path).stem.rsplit("-", 1)[-1], "sha256": hashlib.sha256(data).hexdigest(),
-                           "jpeg_b64": base64.b64encode(data).decode()})
-    body = {"source_id": source_id, "session_id": session_id, "decision": plain(d), "recovery": plain(acted),
-            "frames": frames}
-    try:
-        return ArmIncidentReport.model_validate({**body, "facts": plain(shown)})
-    except ValueError:  # facts too large for the contract: keep the decisive part
-        keep = {k: shown[k] for k in ("safe_end", "latched", "torque_after", "folded") if k in shown}
-        return ArmIncidentReport.model_validate({**body, "facts": plain({**keep, "truncated": True})})
-
-
-def handle(session_path: Path, arm: str, act=None, decisions=Path("decisions.jsonl"), home=None, link=None) -> dict:
+def handle(session_path: Path, arm: str, act=None, decisions=Path("decisions.jsonl"), home=None, link=None,
+           verify_caps=None) -> dict:
     """Run the pipeline for one ended session; returns the incident (or {"incident": False})."""
     session = json.loads(Path(session_path).read_text())
     if "safe_end" not in session:  # failed before the bus opened (2026-11-03 23:19: a leader port gone): never reached the arm
@@ -343,6 +230,10 @@ def handle(session_path: Path, arm: str, act=None, decisions=Path("decisions.jso
         library = json.loads(Path(session["chunks"]["library"]).read_text())
         home = (library.get("chunks", {}).get("home") or [None])[0]
     f = facts(session, home, arm)
+    if (verify_caps and not f["safe_end"] and f["folded"] and not f["latched"]
+            and not f["windup_hits"] and not f["flagged"] and f.get("caps_restored") is not True):
+        if verify_caps():
+            f["caps_verified_restored"] = True
     d = decide(f)
     if not d["actions"] and not d["hold"] and d["reason"] == "no incident sign":
         return {"incident": False}
@@ -351,7 +242,8 @@ def handle(session_path: Path, arm: str, act=None, decisions=Path("decisions.jso
     folder.mkdir(parents=True, exist_ok=True)
     if d["hold"]:  # the local hold exists before any device recovery and before Fleet is asked
         keep_hold(arm, f"{folder}: {d['reason']}"[:380])
-    acted = act([int(m) for m in f["latched"]]) if act and "reboot_latched" in d["actions"] else None
+    follower_ids = [int(m) for m in f["latched"] if str(m).isdigit()]
+    acted = act(follower_ids) if act and follower_ids and "reboot_latched" in d["actions"] else None
     incident = {"schema": "rosy.omx-incident.v1", "arm": arm, "stamp": stamp, "session": str(session_path),
                 "facts": f, "decision": d, "recovery": acted, "reported": False}
     cell_decisions.append(decisions, {
@@ -378,6 +270,11 @@ def handle(session_path: Path, arm: str, act=None, decisions=Path("decisions.jso
             if chosen:
                 (box / f"{arm}-{sid}.evidence").write_text(json.dumps(chosen))
             incident["reported"] = bool(link) and send(arm, link, None if d["hold"] else label_box(arm))
+    if d["hold"] and incident["reported"]:
+        incident["auto_clear"] = auto_clear(arm, f, link)
+        note_auto_clear(arm, incident["auto_clear"])
+        if not incident["auto_clear"].get("cleared"):
+            incident["auto_fold"] = launch_auto_fold(arm)
     (folder / "incident.json").write_text(json.dumps(incident, indent=1, default=str))
     return {"incident": True, "folder": str(folder), **incident}
 
@@ -428,23 +325,31 @@ def reboot_latched(device: str):
     return act
 
 
-def clear(arm, note, token_file, link=None) -> int:
-    """Clear every open incident of one arm as the named operator whose token this is, then lift the local hold."""
-    if not note.strip():
-        raise SystemExit("a note of what was checked is required")
-    if token_file.stat().st_mode & 0o077:
-        raise SystemExit(f"{token_file} must be readable by its owner only (chmod 600)")
+def status(arm: str, link=None) -> dict:
+    """Return local and Fleet hold state for `arm`."""
     link = link or link_for(arm)
-    if link is None:
-        raise SystemExit(f"{arm}: no Fleet channel configured on this PC (source the observation bridge env)")
-    token = token_file.read_text(encoding="utf-8").strip()
-    answer = link.hold()
-    cleared = list(answer.incident_ids)
-    for incident_id in cleared:
-        answer = link.clear(incident_id, note, token)
-    print(json.dumps({"arm": arm, "cleared": cleared, "held": answer.held}))
-    refuse_if_held(arm, link)  # Fleet's "not held" lifts the local hold file too
-    return 0
+    local_reason = held(arm)
+    fleet_held, fleet_ids, fleet_reason = None, [], None
+    if link is not None:
+        try:
+            ans = link.hold()
+            fleet_held, fleet_ids, fleet_reason = _effectively_held(ans), list(ans.incident_ids), ans.reason
+        except Exception as exc:
+            fleet_reason = f"unreachable: {type(exc).__name__}: {str(exc)[:120]}"
+    return {"arm": arm, "local_held": bool(local_reason), "local_reason": local_reason,
+            "unsent_outbox": len(outbox(arm)), "fleet_held": fleet_held,
+            "incident_ids": fleet_ids, "fleet_reason": fleet_reason}
+
+
+def clear(arm, note, token_file=None, link=None, *, cause=None, basis=None, token=None, recovery=None, only=None) -> int:
+    """Clear every open incident of one arm as the named operator whose token this is, then lift the local hold.
+    recovery/only (D-1048): an assessor's auto-fold evidence for that one incident."""
+    from omx_incident_fleet import clear_incidents
+
+    return clear_incidents(
+        arm, note, token_file, link or link_for(arm), cause=cause, basis=basis, token=token, refuse_fn=refuse_if_held,
+        recovery=recovery, only=only,
+    )
 
 
 def main(argv=None):
@@ -454,13 +359,22 @@ def main(argv=None):
     h.add_argument("--session", type=Path, default=Path("session.json"))
     h.add_argument("--arm", required=True)
     h.add_argument("--device", help="follower by-id path: reboots an allowed latch (no motion)")
+    s = sub.add_parser("status", help="check local and Fleet hold state for this arm")
+    s.add_argument("--arm", required=True)
     c = sub.add_parser("clear", help="a named operator clears this arm's open incidents over the Fleet API")
     c.add_argument("--arm", required=True)
     c.add_argument("--note", required=True, help="what the person checked on the arm")
-    c.add_argument("--token-file", required=True, type=Path, help="the operator's own Fleet bearer (0600), not the arm token")
+    c.add_argument("--token-file", type=Path,
+                   help="the operator's or AI assessor's own Fleet bearer (0600); defaults to $ROSY_OPERATOR_TOKEN_FILE, "
+                        "$ROSY_ARM_ASSESSOR_TOKEN_FILE, then ~/.config/rosy/*-operator-*.token")
+    c.add_argument("--cause", help="optional structured stop cause (API v1.375)")
+    c.add_argument("--basis", help="optional cause basis: repeat, measured, seen, unknown (API v1.375)")
     args = parser.parse_args(argv)
+    if args.command == "status":
+        print(json.dumps(status(args.arm)))
+        return 0
     if args.command == "clear":
-        return clear(args.arm, args.note, args.token_file)
+        return clear(args.arm, args.note, args.token_file, cause=args.cause, basis=args.basis)
     from joint_tune import session_lock
 
     lock = session_lock(args.arm)  # a by-hand run never overlaps a recording session of the same arm

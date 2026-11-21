@@ -24,6 +24,8 @@ import cell_decisions as cd
 import cell_diagnose
 import cell_objects
 import cell_pivot
+import cell_place_fit
+import cell_site_camera
 import cell_why
 from cell_calibration import load as load_calibration
 from cell_scene_guard import scene_moved
@@ -63,24 +65,40 @@ def unsolved(choices) -> dict:
             for c in values if c["value"] == "ask_person" and c["tries"]}
 
 
+def moving_rects(config: dict) -> list:
+    """The belt's top-view rects ([x0, y0, x1, y1]): delegated to `cell_scene_guard.moving_rects`."""
+    import cell_scene_guard
+
+    return cell_scene_guard.moving_rects(config)
+
+
 def at_home(state, home: list, tolerance: float = 2.0) -> bool:
     """The body joints are folded; the jaws do not count. No reading is not home."""
     return bool(state) and max(abs(a - b) for a, b in zip(state[:5], home[:5])) <= tolerance
 
 
-def carry(frame, pick, push, *, expected_px, emit=cd.emit, rounds: int = ROUNDS, choices=None, explain=None, slow=None, folded=None) -> dict:
+def carry(frame, pick, push, *, expected_px, emit=cd.emit, rounds: int = ROUNDS, choices=None, explain=None, slow=None, folded=None,
+          observe=None, camera=None, ignore=()) -> dict:
     """pick() -> run_auto's result; push(cause, attempt) -> whether it moved the arm; expected_px(attempt) -> pixels of the
     pick and the place; frame() -> the top view with the arm folded. An action earns its record from the next attempt: only a
     placed box counts as working, and `choices` then ranks the actions next time. explain(cause, out) -> cell_why's row: what it
     measured orders the actions, and a cause unknown again goes to a person. slow() -> lowered the lift speed, or at the floor.
-    folded() -> the arm came home: a fold can fail after a stop, and no retry starts from there."""
+    folded() -> the arm came home: a fold can fail after a stop, and no retry starts from there. observe() -> a site camera's
+    frame of a failure (cell_site_camera): kept on the row as evidence, never read by the choice of action. camera(frame) ->
+    the top camera's shift when it moved off the map's reference, else None: checked before every pick, no motion on a stale
+    map. ignore: rects that always change (the belt), left out of both scene checks."""
     tried, rows, pending = {}, [], None
     try:
         for _ in range(rounds):
             before = frame()
+            shift = camera(before) if camera else None
+            if shift:
+                rows.append({"result": "camera moved", "cause": "camera_moved", "camera_shift": shift, "action": "ask_person"})
+                emit("recovery", rows[-1], cell_diagnose.RECOVERY["camera_moved"], "ask_person", "rule", "camera moved")
+                return {"result": "ask a person: camera_moved", "rounds": rows, "ask": cell_diagnose.ASK["camera_moved"]}
             out = pick()
             attempt = (out.get("attempts") or [{}])[-1]
-            moved = away_from(scene_moved(before, frame()), expected_px(attempt))
+            moved = away_from(scene_moved(before, frame(), ignore), expected_px(attempt))
             cause = cell_diagnose.attempt_cause(out["result"], bool(moved))
             if pending:
                 learned(choices, *pending, cause == "placed", out["result"])
@@ -95,16 +113,18 @@ def carry(frame, pick, push, *, expected_px, emit=cd.emit, rounds: int = ROUNDS,
                 action = "ask_person"
             if action == "push_clear":
                 before = frame()
-                if not push(cause, attempt) or not scene_moved(before, frame()):
+                if not push(cause, attempt) or not scene_moved(before, frame(), ignore):
                     learned(choices, cause, action, False, "the push changed nothing in the top view")
                     action = "ask_person"
             if action == "ask_person":
                 learned(choices, cause, action, False, out["result"])
             rows.append({"result": out["result"], "cause": cause, "pile_moved": moved, "action": action,
-                         "why": why.get("hypothesis"), "missing": why.get("missing", [])})
+                         "why": why.get("hypothesis"), "missing": why.get("missing", []),
+                         **({"evidence": observe()} if observe and cause != "placed" else {})})
             emit("recovery", rows[-1], cell_diagnose.RECOVERY.get(cause, []), action, "rule", f"cause {cause}")
             if action in ("done", "ask_person"):
-                return {"result": "placed" if action == "done" else f"ask a person: {cause}", "rounds": rows}
+                return {"result": "placed" if action == "done" else f"ask a person: {cause}", "rounds": rows,
+                        **({"ask": cell_diagnose.ASK[cause]} if action == "ask_person" and cause in cell_diagnose.ASK else {})}
             tried[cause].append(action)
             pending = (cause, action)
         return {"result": f"ask a person: {rounds} rounds", "rounds": rows}
@@ -129,11 +149,15 @@ def main(argv=None) -> int:
     config, cell, calibration_path, work = open_cell(args, True)
     catalog = cell_objects.load_catalog(args.catalog)
     calibration = cell_pivot.with_site_maps(config, load_calibration(calibration_path))
-    site_of = {"pick": args.source, "place": auto.parse_dest(config, args.source, args.dest)[0]}
+    # `pallet-l1` style destinations exist only after the tier expansion (2026-11-17 ValueError). Only names and
+    # pixels use the tiered copy: the map binding digests the calibration's sites, so a tiered calibration read as
+    # "top camera calibration changed" and refused every live carry (2026-11-17); run_auto expands tiers itself.
+    tiered, tiered_cal = cell_place_fit.with_tiers(config, calibration, catalog)
+    site_of = {"pick": args.source, "place": auto.parse_dest(tiered, args.source, args.dest)[0]}
 
     def expected_px(attempt):
         plan = attempt.get("plan") or {}
-        points = [auto.predicted_pixel(config, calibration, site_of[k], (plan[k]["x"], plan[k]["y"])) for k in plan if k in site_of]
+        points = [auto.predicted_pixel(tiered, tiered_cal, site_of[k], (plan[k]["x"], plan[k]["y"])) for k in plan if k in site_of]
         return [p for p in points if p is not None]
 
     choices = cell_choices.Choices(work / "choices.json")  # one copy: run_auto's closing-axis records and these share the file
@@ -170,8 +194,22 @@ def main(argv=None) -> int:
         config["plan"]["lift_guard_frac"] = slower
         return True
 
+    import cell_calibrate
+
+    if not (config.get("preflight") or {}).get("reference_top"):
+        ap.error("no preflight.reference_top: recovery cannot tell a moved top camera, so it does not move the arm")
+
+    def moved_camera(frame):
+        found = cell_calibrate.check(config, calibration, [], frame, config.get("params"))
+        if found.get("no_reference"):
+            return {"why": "the reference frame is missing"}
+        return found["camera_shift"] if found["camera_moved"] else None
+
+    evidence = config.get("evidence_camera")
+    observe = (lambda: cell_site_camera.fleet_frame(evidence, work / "evidence")) if evidence else None
     out = carry(lambda: cell.frame("top"), pick, push, expected_px=expected_px, choices=choices, explain=explain, slow=slow,
-                folded=lambda: at_home(cell.act("state").get("state"), config["plan"]["home"]))
+                folded=lambda: at_home(cell.act("state").get("state"), config["plan"]["home"]), observe=observe,
+                camera=moved_camera, ignore=moving_rects(config))
     print(json.dumps({**out, "unsolved": unsolved(choices), "open_questions": cell_why.open_questions(why_path)}, indent=1, default=str))
     return 0 if out["result"] == "placed" else 1
 

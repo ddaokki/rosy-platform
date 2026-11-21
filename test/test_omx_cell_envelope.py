@@ -51,7 +51,8 @@ def approve(tmp_path, envelope, task, outcomes=("placed", "placed"), *, sequence
     rows = [{"schema": "rosy.omx-cell-attempt.v1", "attempt_id": f"trial-{i}",
              "envelope": {**result, "mode": "commissioning", "status": "commissioning", "allowed": True},
              "outcome": outcome,
-             "verify": {"inside": outcome == "placed"}, "transfer": {"result": outcome}}
+             "verify": {"inside": outcome == "placed", "verified": outcome == "placed"},
+             "transfer": {"result": outcome}}
             for i, outcome in enumerate(outcomes)]
     attempts = tmp_path / "attempts.jsonl"
     attempts.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
@@ -77,6 +78,132 @@ def test_reviewed_identical_full_task_can_proceed(tmp_path, task, envelope):
     result = envelope.assess(*task, now=100.01)
     assert result["allowed"] and result["status"] == "verified"
     assert result["attempts"] == result["successes"] == 2
+
+
+@pytest.mark.parametrize("case", [
+    "home", "pending", "evidence", "intent_write", "extended", "holding",
+    "session_before", "session_after", "outside_tolerance", "pending_replaced", "jog_refused", "receipt_write",
+])
+def test_reviewed_rehome_uses_one_durable_intent(tmp_path, task, envelope, monkeypatch, case):
+    import cell_attempts
+    import cell_pipeline
+    import cell_unwedge
+    from cell_transfer import Gate
+
+    config, calibration, library, state = task
+    config["joint_min"] = {"wrist_roll.pos": -80}
+    attempts, review = approve(tmp_path, envelope, task)
+    pending = attempts.with_suffix(".pending.json")
+    state["state"][4] = 25.0
+    state["target"] = state["state"].copy()
+    state.update(holding=False, health={"current_ma": [0, 0, 0, 0, 0, 10]})
+    if case == "pending":
+        pending.write_text("{}")
+    elif case == "evidence":
+        review["reviews"][0]["attempts_sha256"] = "changed"
+        Path(config["operating_envelope_path"]).write_text(json.dumps(review))
+    elif case == "extended":
+        state["state"][1] = 25.0
+    elif case == "holding":
+        state["holding"] = True
+
+    monkeypatch.setattr(envelope, "time", SimpleNamespace(time=lambda: 100.01))
+    monkeypatch.setattr(cell_unwedge, "time", SimpleNamespace(sleep=lambda _: None))
+    monkeypatch.setattr(cell_attempts, "RUN", dict(cell_attempts.RUN))
+    binding = {"task_id": "directive", "handoff_lease_id": "lease"}
+    cell_attempts.start(attempts, "current", **binding)
+    commands, intent_bytes = [], []
+
+    def act(command):
+        if command == "state":
+            return copy.deepcopy(state)
+        commands.append(command)
+        if command.startswith("jog "):
+            if not intent_bytes:
+                intent_bytes.append(pending.read_bytes())
+            _, joint, delta = command.split()
+            axis = cell_unwedge.BODY.index(joint.removesuffix(".pos"))
+            if case == "jog_refused" and len(commands) == 2:
+                return {"ok": False, "contact": True}
+            state["target"][axis] = round(state["target"][axis] + float(delta), 2)
+            state["state"][axis] = state["target"][axis]
+            if case == "outside_tolerance" and axis == 4:
+                state["state"][axis] += 0.75
+        return {"ok": True}
+
+    def begin(assessment):
+        if case == "intent_write":
+            raise OSError("cannot write intent")
+        token = cell_attempts.begin(config, assessment)
+        if case == "session_before":
+            state["operating_context"]["session_id"] = "changed"
+        return token
+
+    write_receipt = cell_pipeline.write_receipt
+
+    def receipt(*args):
+        if case == "receipt_write":
+            raise OSError("cannot write rehome receipt")
+        saved = write_receipt(*args)
+        if case == "session_after":
+            state["operating_context"]["session_id"] = "changed"
+        if case == "pending_replaced":
+            pending.write_text("{}")
+        return saved
+
+    path = tmp_path / "library.json"
+    path.write_text(json.dumps(library))
+    cell = SimpleNamespace(act=act)
+    gate = Gate(cell, config, calibration)
+    monkeypatch.setattr("cell_pipeline.write_receipt", receipt)
+    ledger = cell_attempts.ReplanLedger(config, calibration, "tray", "belt", 0,
+                                        {"locate": {"found": True}}, 100.0, None)
+    held = gate.open(path, begin, ledger.finish)
+    reasons = {
+        "pending": "incomplete_attempt", "evidence": "evidence_changed", "intent_write": "audit_unavailable",
+        "extended": "start_not_home", "holding": "start_not_home", "session_before": "session_changed",
+        "session_after": "session_changed", "outside_tolerance": "start_not_home",
+        "pending_replaced": "incomplete_attempt", "jog_refused": "rehome_bind_suspected",
+        "receipt_write": "audit_unavailable",
+    }
+    assert len(attempts.read_text().splitlines()) == 2
+    if case != "home":
+        assert held["reason"] == reasons[case]
+    if case in {"pending", "evidence", "intent_write", "extended", "holding", "session_before"}:
+        assert commands == []
+        assert pending.exists() is (case in {"pending", "session_before"})
+        return
+
+    assert commands[0].startswith("jog elbow_flex.pos ")
+    assert all(command.startswith("jog ") or command == "human-hold" for command in commands)
+    assert json.loads(intent_bytes[0])["envelope"] == gate.assessment
+    assert bool(list((tmp_path / "receipts").glob("*"))) is (case != "receipt_write")
+    if case == "home":
+        assert held is None
+        assert pending.read_bytes() == intent_bytes[0]
+        assert gate.act(f"load {path}")["ok"] and commands[-1].startswith("checked ")
+        last = {"command": "park", "settled": True, **state}
+        assert cell_attempts.finish_area_xyz(
+            config, calibration, {"directive_id": "directive", "arm_id": "arm_s"}, gate.assessment,
+            {"result": "unverified_place"}, [last], {}, folded_home=True,
+            home=library["chunks"]["home"][-1], t_start=100.0) == "current-001"
+        assert not pending.exists()
+        return
+
+    assert gate.blocked and not gate.act(f"load {path}")["ok"]
+    if case == "jog_refused":
+        assert ledger.record_open_hold(gate, held) == "current-001"
+        rows = [json.loads(row) for row in attempts.read_text().splitlines()]
+        assert len(rows) == 3
+        assert rows[-1]["envelope"] == gate.assessment and rows[-1]["task_binding"] == binding
+        assert (rows[-1]["attempt_id"], rows[-1]["outcome"], rows[-1]["fail_class"]) == (
+            "current-001", "failed", "rehome_bind_suspected")
+        assert pending.read_bytes() == intent_bytes[0]
+        with pytest.raises(OSError, match="pending intent"):
+            ledger.record_open_hold(gate, held)
+        assert len(attempts.read_text().splitlines()) == 3
+        assert Gate(cell, config, calibration).open(path, begin)["reason"] == "incomplete_attempt"
+        assert not any(command.startswith("checked ") for command in commands)
 
 
 def test_changed_client_carry_params_cannot_reuse_a_review(tmp_path, task, envelope):
@@ -124,7 +251,11 @@ def test_reviewed_gate_load_keeps_its_own_durable_intent(tmp_path, task, envelop
     assert gate.open(path, lambda a: cell_attempts.begin(config, a)) is None
     pending = attempts.with_suffix(".pending.json")
     original = pending.read_bytes()
-    assert gate.act(f"load {path}")["ok"]
+    state["t"] = 100.01
+    state["trace_receipt"] = {"status": "ok", "source": "owner-trace.jsonl"}
+    loaded = gate.act(f"load {path}")
+    assert loaded["ok"] and loaded["pre_state_trace"] == {
+        "t": 100.01, "trace_receipt": state["trace_receipt"]}
     state["operating_context"]["session_id"] = "other-session"
     assert not gate.act(f"load {path}")["ok"]
     state["operating_context"]["session_id"] = "fixture-session"
@@ -217,6 +348,53 @@ def test_failures_stay_in_the_denominator_and_new_failures_revoke(tmp_path, task
     with attempts.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(row) + "\n")
     assert envelope.assess(*task, now=100.01)["reason"] == "runtime_failure"
+
+
+def test_refused_replan_load_counts_as_a_runtime_failure(tmp_path, task, envelope, monkeypatch):
+    import cell_attempts
+
+    config, calibration, _, _ = task
+    attempts, _ = approve(tmp_path, envelope, task)
+    assessment = envelope.assess(*task, now=100.01)
+    refused = {**assessment, "allowed": False, "reason": "not_reviewed"}
+    monkeypatch.setattr(cell_attempts, "RUN", dict(cell_attempts.RUN))
+    cell_attempts.start(attempts, "load-refusal")
+    cell_attempts.begin(config, assessment)
+    cell_attempts.record(config, calibration, "tray", "belt", 1, {  # the real shape: one load step, replan_from set
+        "locate": {"found": True}, "envelope": assessment, "replan_from": ["load-refusal-001"],
+        "transfer": {"result": "refused", "at": "load", "envelope": refused,
+                     "steps": [{"command": "load revised.json", "ok": False}]},
+    }, 100.01)
+
+    row = json.loads(attempts.read_text().splitlines()[-1])
+    assert (row["outcome"], row["fail_stage"], row["fail_class"]) == ("failed", "transfer", "refused at load")
+    assert envelope.assess(*task, now=100.01)["reason"] == "runtime_failure"
+
+
+def test_refused_first_load_keeps_the_envelope_hold(envelope):
+    from cell_attempts import classify
+
+    tried = {
+        "locate": {"found": True}, "envelope": {"allowed": True},
+        "transfer": {"result": "refused", "at": "load",
+                     "envelope": {"allowed": False, "reason": "session_changed"},
+                     "steps": [{"command": "load initial.json", "ok": False}]},
+    }
+    assert classify(tried) == ("held", "envelope", "session_changed")
+
+
+def test_unverified_commissioning_placement_cannot_approve_automatic_task(tmp_path, task, envelope):
+    attempts, document = approve(tmp_path, envelope, task)
+    rows = [json.loads(line) for line in attempts.read_text().splitlines()]
+    rows[0]["verify"]["verified"] = False
+    attempts.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    document["reviews"][0]["attempts_sha256"] = envelope.digest(rows)
+    Path(task[0]["operating_envelope_path"]).write_text(json.dumps(document))
+
+    result = envelope.assess(*task, now=100.01)
+    assert result["status"] == "failed"
+    assert result["successes"] == 1
+    assert envelope.review_candidates(rows)[result["task_sha256"]]["successes"] == 1
 
 
 def test_commissioning_is_explicit_and_never_a_verified_result(task, envelope):
@@ -390,19 +568,25 @@ def test_fifo_checked_command_accepts_the_runners_inner_command_ack(tmp_path, en
     status = tmp_path / "chunk-status.jsonl"
     status.write_text("")
     sent = []
+    completed = {"command": "load plan.json", "ok": True,
+                 "operating_context": {"session_id": "fixture-session"},
+                 "library_sha256": "a" * 64, "fault": None}
 
     def write(fd, payload):
         sent.append(payload.decode().strip())
         with status.open("a") as stream:
-            stream.write(json.dumps({"command": "load plan.json", "ok": True}) + "\n")
+            stream.write(json.dumps(completed) + "\n")
         return len(payload)
 
     monkeypatch.setattr(transport.os, "open", lambda *a, **kw: 42)
     monkeypatch.setattr(transport.os, "write", write)
     monkeypatch.setattr(transport.os, "close", lambda fd: None)
-    result = transport.FifoCell(tmp_path, {}).checked("load plan.json", {
+    cell = transport.FifoCell(tmp_path, {})
+    result = cell.checked("load plan.json", {
         "session_id": "fixture-session", "library_sha256": "a" * 64})
     assert result["ok"]
+    assert cell._cached_state == completed
+    assert cell._cached_state_mono > 0
     assert sent == [f"checked fixture-session {'a' * 64} load plan.json"]
 
 
@@ -437,6 +621,42 @@ def test_supervised_fifo_motion_cannot_bypass_the_selected_device(tmp_path, task
         assert result["ok"] and sent == ["state", f"checked fixture-session {'a' * 64} jog shoulder_pan.pos 1"]
 
 
+def test_fifo_reuses_recent_valid_state_and_invalidates_on_load(tmp_path, task, monkeypatch):
+    import time
+
+    transport = importlib.import_module("cell_pipeline_io")
+    state = copy.deepcopy(task[3])
+    selected = copy.deepcopy(state["operating_context"]["operating_profile"])
+    state.update(t=time.time(), command="state", library_sha256="a" * 64)
+    cell = transport.FifoCell(tmp_path, {}, operating_profile=selected)
+    sent = []
+    clock = [100.0]
+    monkeypatch.setattr(transport.time, "monotonic", lambda: clock[0])
+    completed = dict(state, command="jog shoulder_pan.pos 1")
+
+    def send(command, timeout=None):
+        sent.append(command)
+        if command == "state":
+            return state
+        if command.endswith("jog shoulder_pan.pos 1"):
+            clock[0] += cell.state_cache_ttl_s + 1
+            return completed
+        return {"ok": True, "command": command}
+
+    monkeypatch.setattr(cell, "_send", send)
+    monkeypatch.setattr(cell, "_cached_library_digest", lambda path: "b" * 64)
+    assert cell.act("jog shoulder_pan.pos 1")["ok"]
+    assert cell._cached_state is completed
+    assert cell._cached_state_mono == clock[0]
+    assert cell.act("jog shoulder_pan.pos 1")["ok"]
+    assert sent.count("state") == 1
+    assert cell.act("load plan.json")["ok"]
+    assert cell._cached_state is None
+    assert sent.count("state") == 2
+    assert cell.act("jog shoulder_pan.pos 1")["ok"]
+    assert sent.count("state") == 3
+
+
 def test_shipped_envelope_and_condition_templates_cannot_enable_automatic_motion(task, envelope):
     document = json.loads((OMX / "cell-envelope.example.json").read_text())
     assert document["schema"] == envelope.SCHEMA and document["reviews"] == []
@@ -444,3 +664,45 @@ def test_shipped_envelope_and_condition_templates_cannot_enable_automatic_motion
     config, calibration, library, state = task
     config["operating_conditions"] = template["operating_conditions"]
     assert not envelope.assess(config, calibration, library, state, now=100.01)["allowed"]
+
+
+def test_runtime_context_uses_batch_sync_read_on_real_dynamixel_bus(envelope):
+    @dataclass
+    class Calibration:
+        range_min: int = 0
+        range_max: int = 4095
+
+    sync_calls = []
+
+    class RealBus:
+        model_ctrl_table = {}
+        motors = {name: SimpleNamespace(id=11 + i, model="xl430-w250" if i < 3 else "xl330-m288")
+                  for i, name in enumerate(envelope.NAMES)}
+        calibration = {name: Calibration() for name in envelope.NAMES}
+
+        def sync_read(self, register, motors=None, *, normalize=True, num_retry=0):
+            sync_calls.append((register, tuple(motors), normalize, num_retry))
+            return {n: 20 for n in motors}
+
+    ctx = envelope.runtime_context({"id": "fixture-arm"}, RealBus(), 30)
+    assert ctx["scope"] == "hardware" and len(ctx["sha256"]) == 64
+    assert len(sync_calls) == 8
+    assert ("Current_Limit", ("wrist_flex", "wrist_roll", "gripper"), False, 2) in sync_calls
+
+
+def test_profile_cache_returns_defensive_copies_and_assess_reuses_library_sha256(task, envelope):
+    from cell_robot_profile import load
+
+    config, calibration, library, state = task
+    first = load(config["operating_profile_path"])
+    first["servo"]["11"] = {"mutated": True}
+    first["binding"]["device_id"] = "mutated-device"
+    second = load(config["operating_profile_path"])
+    assert "11" not in second["servo"]
+    assert second["binding"]["device_id"] != "mutated-device"
+
+    custom_sha = "f" * 64
+    assessed = envelope.assess(config, calibration, library, state, now=100.01, library_sha256=custom_sha)
+    assert assessed["library_sha256"] == custom_sha
+    unit_text = (OMX / "rosy-omx-camera@.service").read_text(encoding="utf-8")
+    assert '${ROSY_CAMERA_MAX_FPS:-15}' in unit_text

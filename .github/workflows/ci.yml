@@ -4,9 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
-  # D-762 stage 1: a merge queue group runs the full tier against its base (no effect until the
-  # queue is turned on, stage 3). No `concurrency:` group: cancelling a queue or main push run hides
-  # its failure, and a workflow-level group would also bind ubuntu-26.04-rehearsal.yml's call.
+  # D-762 stage 1: a merge queue group runs against its base.
+  # The `concurrency:` block below cancels only stale `pull_request` runs on new push;
+  # `merge_group`, `push`, `schedule`, `workflow_dispatch`, and `workflow_call` each key on `github.run_id`
+  # with `cancel-in-progress: false` so a queue or main push run is never cancelled.
   merge_group:
   # D-436: PR 은 affected 티어, main push·주간·수동 실행은 풀 티어를 GitHub 러너에서
   # 병렬 matrix 로 돈다. 로컬 PC 는 affected 티어와 pre-push 패스트 게이트만 돈다.
@@ -22,6 +23,10 @@ on:
         type: string
         default: ubuntu-24.04
 
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # D-436: 시험 범위와 병렬 matrix 를 정한다. pull_request 는 변경 범위(affected) 티어 —
   # 선택기가 공용 기반·CI/시험 설정·미분류 파일 때문에 FULL 로 올리면 풀 matrix 다.
@@ -32,7 +37,11 @@ jobs:
     # 26.04 로 올렸다 — ubuntu-latest 의 강제 이동(10-19~11-19)보다 먼저 검증된
     # 전환이다. 되돌림은 이 기본값을 24.04 로 바꾸면 된다.
     runs-on: ${{ inputs.runs_on || 'ubuntu-26.04' }}
-    container: ros:jazzy-ros-base
+    container:
+      image: ghcr.io/robotics-team-1213/rosy-ci@sha256:59245c63b56db2a87722baf0b6696853f55d3f9c85dfc4688a53a946032a0685
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
     # A lost runner otherwise holds the run for the 6 h default (run 38588670328 sat 45 min in an
     # install step). Measured scope: ~35 s. A publish PR's per-commit size rule walks its whole range
     # (#210: 3,145 commits, cancelled at 10 min on 2026-10-26), so the cap leaves room for that.
@@ -51,10 +60,8 @@ jobs:
       - name: Fix git safe directory (container)
         run: git config --global --add safe.directory "${GITHUB_WORKSPACE}"
 
-      - name: Install selector tools
-        run: |
-          apt-get update -qq
-          apt-get install -y -qq python3-yaml
+      - name: CI image readiness (selector tools)
+        run: python3 -c 'import yaml' && git --version
 
       # D-430 §5: a commit that touches a safety-tagged path (platform_parts.yaml
       # `concern: safety` roots, `safety_modules`, `safety_anchors`) needs a
@@ -75,27 +82,63 @@ jobs:
         env:
           SIZE_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
         run: |
-          if [ -z "$SIZE_BASE" ] || ! git cat-file -e "$SIZE_BASE^{commit}" 2>/dev/null; then SIZE_BASE=HEAD^; fi
+          if [ -z "$SIZE_BASE" ] || [ "$SIZE_BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$SIZE_BASE^{commit}" 2>/dev/null; then
+            echo "::error::missing or unreachable SIZE_BASE ($SIZE_BASE); refusing silent HEAD^ narrowing"
+            exit 1
+          fi
           python3 tools/harness/size_range.py "$SIZE_BASE" HEAD
 
       - name: Test scope (D-436)
         id: scope
         shell: bash
         env:
-          SCOPE_BASE: ${{ github.event.pull_request.base.sha }}
-          # D-436 2026-11-09 narrows landing tiers only; GitHub PRs keep the FULL triggers as the publish net.
-          ROSY_FULL_LEGACY: "1"
+          QUEUE_DELTA: ${{ vars.ROSY_QUEUE_DELTA }}  # D-1059 switch: unset keeps the whole queue selection
+          GH_TOKEN: ${{ github.token }}
+          SCOPE_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event_name == 'push' && github.event.before || '' }}
         run: |
           set -eo pipefail
-          if [ "${{ github.event_name }}" = "pull_request" ] && [ -n "$SCOPE_BASE" ]; then
-            python3 tools/harness/rosy_harness.py affected --base "$SCOPE_BASE" --print
-            out="$(python3 tools/harness/rosy_harness.py affected --base "$SCOPE_BASE" --ci-matrix)"
-          else
-            echo "full tier: event ${{ github.event_name }} (D-436 4)"
-            out="$(python3 tools/harness/rosy_harness.py affected --base HEAD --full --ci-matrix)"
-          fi
+          case "${{ github.event_name }}" in
+            pull_request|merge_group)
+              if [ -z "$SCOPE_BASE" ] || [ "$SCOPE_BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$SCOPE_BASE^{commit}" 2>/dev/null; then
+                echo "::error::missing or unreachable SCOPE_BASE ($SCOPE_BASE) for ${{ github.event_name }}; refusing silent narrowing"
+                exit 1
+              fi
+              if [ "${{ github.event_name }}" = merge_group ] && [ "$QUEUE_DELTA" = 1 ]; then
+                # D-1059: the guard set alone when this tree is the one the pull request's green run passed.
+                ROSY_QUEUE_TESTED="$(python3 tools/harness/affected_queue.py)" && export ROSY_QUEUE_TESTED
+              fi
+              out="$(python3 tools/harness/rosy_harness.py affected --base "$SCOPE_BASE" --ci-matrix)"
+              ;;
+            push)
+              if [ -z "$SCOPE_BASE" ] || [ "$SCOPE_BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$SCOPE_BASE^{commit}" 2>/dev/null; then
+                echo "::warning::missing or unreachable push base ($SCOPE_BASE); escalating to --full"
+                out="$(python3 tools/harness/rosy_harness.py affected --base HEAD --full --ci-matrix)"
+              else
+                out="$(python3 tools/harness/rosy_harness.py affected --base "$SCOPE_BASE" --ci-matrix)"
+              fi
+              ;;
+            *)
+              echo "full tier: event ${{ github.event_name }} (scheduled/manual health sweep)"
+              out="$(python3 tools/harness/rosy_harness.py affected --base HEAD --full --ci-matrix)"
+              ;;
+          esac
           echo "mode=$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["mode"])' "$out")" >> "$GITHUB_OUTPUT"
           echo "matrix=$(python3 -c 'import json, sys; print(json.dumps(json.loads(sys.argv[1])["matrix"]))' "$out")" >> "$GITHUB_OUTPUT"
+
+      - name: Build ROS-free platform API wheels once
+        run: |
+          wheelhouse=/tmp/rosy-platform-wheelhouse
+          mkdir -p "$wheelhouse"
+          pip3 wheel --no-deps --no-build-isolation \
+            --wheel-dir "$wheelhouse" \
+            contracts/foundation contracts/skill contracts/motion contracts/learning operations/account operations/world operations/monitoring operations/notifications middleware/skills/api middleware/skills/manipulation operations/site_execution middleware/robot_execution/local operations/processes/palletizing integrations/robots/omx middleware/devices/omx/agent applications/fleet/gateway
+
+      - name: Upload ROS-free platform API wheels
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2 (pinned commit)
+        with:
+          name: rosy-wheelhouse
+          path: /tmp/rosy-platform-wheelhouse/*.whl
+          retention-days: 1
 
   # D-436 병렬 실행: matrix 항목 하나가 러너 하나다(tools/harness/affected_tests.py 의
   # CI_FULL_MATRIX + 루트 test/ 3 분할, 또는 affected 호출마다 하나, 그리고 build-smoke).
@@ -106,7 +149,11 @@ jobs:
     needs: scope
     name: test (${{ matrix.name }})
     runs-on: ${{ inputs.runs_on || 'ubuntu-26.04' }}
-    container: ros:jazzy-ros-base
+    container:
+      image: ghcr.io/robotics-team-1213/rosy-ci@sha256:59245c63b56db2a87722baf0b6696853f55d3f9c85dfc4688a53a946032a0685
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
     # Longest entry on 2026-10-16: fleet-2of4, 751 s. A timeout is a failure, so ci-result fails.
     timeout-minutes: 25
     continue-on-error: ${{ !matrix.gating }}
@@ -124,72 +171,53 @@ jobs:
       - name: Fix git safe directory (container)
         run: git config --global --add safe.directory "${GITHUB_WORKSPACE}"
 
-      - name: Install colcon & tools
+      # The image (.github/ci-image/Dockerfile, build-ci-image.yml) carries the apt packages, the hash-locked
+      # device runtime, test tools, account OAuth, receiver crypto and Chromium. These asserts keep the old
+      # install steps' readiness checks, so a stale or wrong image fails here instead of deep in a suite.
+      - name: CI image readiness
+        shell: bash
         run: |
-          apt-get update -qq
-          # openssl: the release signing contract requires OpenSSL 3 raw Ed25519.
-          # Installed explicitly so a slimmer base image cannot silently remove it.
-          # python3-opencv: the lane live viewer (integrations/simulation/gazebo/scripts/lane_live_view.py)
-          # imports cv2 at module top; without the package the gz_sim step dies at
-          # collection and masks every later gate (main red since 650fad89, 2026-09-24).
-          apt-get install -y -qq nodejs python3-colcon-common-extensions python3-pip python3-wheel openssl openssh-client zstd python3-opencv python3-pil rauc=1.11.3-2 squashfs-tools ros-jazzy-xacro ros-jazzy-realtime-tools ros-jazzy-rmw-cyclonedds-cpp ros-jazzy-nav2-msgs ros-jazzy-control-msgs ros-jazzy-controller-manager-msgs
-          # --break-system-packages: ros:jazzy-ros-base 는 Ubuntu 24.04 / Python 3.12 라
-          # 시스템 환경이 PEP 668 로 표시되어 있다. 이 플래그가 없어 run 34474895940 이
-          # externally-managed-environment 로 40 초만에 죽었고, 그 아래 colcon build 부터
-          # 부팅 스모크까지 모든 ROS 검증이 한 번도 실행되지 않았다. venv 는 답이 아니다 —
-          # --system-site-packages 없이는 rclpy 를 잃고, 그러면 이 워크플로가 검증하려는
-          # 대상 자체가 사라진다. 컨테이너는 job 마다 버려지므로 시스템에 직접 깐다.
-          # D-189: CORE 런타임(pydantic 2·fastapi·starlette·uvicorn·websockets 와 그 폐포)은
-          # 이미지가 싣는 해시 고정 집합 그대로 깐다. 최신을 깔면 호스트 시험은 장치가 돌리지
-          # 않는 버전을 검증한다 — 2026.09.23-005 가 CI 녹색인 채 pydantic 1.10 으로 죽었다.
-          pip3 install --no-cache-dir --break-system-packages --ignore-installed \
-            --require-hashes --no-deps --only-binary=:all: -r deploy/robot/pinky_pro/image/device-python-requirements.txt
-          # 시험 도구는 그 뒤에, 고정 집합을 제약으로 깐다 — anyio·h11·idna·typing-extensions 가
-          # 두 벌 깔리지 않는다. 해시가 있는 파일을 제약으로 주면 pip 이 해시 모드로 바뀌므로
-          # name==version 줄만 뽑는다.
-          grep -o '^[A-Za-z0-9._-]*==[^ ]*' deploy/robot/pinky_pro/image/device-python-requirements.txt > /tmp/rosy-runtime-constraints.txt
-          pip3 install --no-cache-dir --break-system-packages -c /tmp/rosy-runtime-constraints.txt \
-            flake8 httpx pyyaml jsonschema ext4 playwright==1.64.1
-          # playwright is pinned: 1.65.0 (released 2026-11-09) makes select_option and friends
-          # enforce the inert attribute, which turned the ui-confirm live-dialog browser contract
-          # tests red overnight with no commit involved. Upgrade deliberately, with those tests.
-          # Account authority imports oauthlib and joserfc at module top; installed-package and boundary
-          # tests start their own python3 (-I or a replaced PYTHONPATH), so it must be system-wide.
-          pip3 install --no-cache-dir --break-system-packages --no-deps oauthlib==4.0.0 joserfc==1.7.5
-          # Browser modules import the SDK during collection, even with browser tests disabled.
-          # Chromium stays scoped to the browser verification step below.
+          set -eo pipefail
+          command -v colcon openssl rauc zstd >/dev/null
+          test "$(dpkg-query -W -f='${Version}' rauc)" = 1.11.3-2
+          test -f "$ROSY_TEST_RAUC_DEB"
+          dpkg -s nodejs python3-opencv python3-pil ros-jazzy-xacro ros-jazzy-nav2-msgs >/dev/null
+          python3 -c 'import flake8, httpx, yaml, jsonschema, ext4, playwright, oauthlib, joserfc; assert httpx.__version__ == "0.28.1"'
+          python3 -c 'from importlib.metadata import version as v; assert v("playwright") == "1.64.1", v("playwright"); assert v("oauthlib") == "4.0.0" and v("joserfc") == "1.7.5"'
+          python3 -c 'import pydantic; assert pydantic.VERSION.startswith("2."), pydantic.VERSION'
+          python3 -c 'import cryptography; from cryptography.x509.verification import PolicyBuilder, Store; assert cryptography.__version__ == "50.0.0"'
+          ! test -e /opt/ros/jazzy/share/slam_toolbox  # the boot smoke needs slam_toolbox absent
+          test -f /opt/rosy-ci/runtime-constraints.txt
 
-      - name: Install receiver TLS verification runtime
+      - name: Install OMX cell vision runtime
+        if: contains(toJSON(matrix.invocations), 'test/test_omx_cell')
         run: |
-          # D-456: load the same hashlocked receiver crypto as the signed ARM payload.
-          # Explicit compatible platforms select the existing reviewed AMD64 wheel hashes.
-          pip3 install --no-cache-dir --break-system-packages \
-            --require-hashes --no-deps --only-binary=:all: \
-            --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 \
-            --target /tmp/rosy-receiver-crypto \
-            -r deploy/robot/pinky_pro/image/receiver-crypto-requirements.txt
-          # Offline core wheels need this site-pinned provider.
-          pip3 install --no-cache-dir --break-system-packages --no-deps \
-            --target /tmp/rosy-receiver-crypto joserfc==1.7.5
-          PYTHONPATH=/tmp/rosy-receiver-crypto python3 -c 'import cryptography; from cryptography.x509.verification import PolicyBuilder, Store; assert cryptography.__version__ == "50.0.0"'
-          echo "PYTHONPATH=/tmp/rosy-receiver-crypto${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
+          # The cell runs deploy/robot/omx/requirements-cell.lock (OpenCV 4.12, NumPy 2.2); the container's apt
+          # python3-opencv is 4.6, where cell geometry tests failed on PR #247 (11-19) on a version the cell never runs.
+          # The image holds the lock's numpy and opencv-python-headless pins; assert they match the lock in this checkout.
+          grep -E '^(numpy|opencv-python-headless)==' deploy/robot/omx/requirements-cell.lock > /tmp/rosy-omx-cell-vision.txt
+          PYTHONPATH=/opt/rosy-ci/omx-cell-vision python3 -c 'from importlib.metadata import version as v; [v(n) == ver or (_ for _ in ()).throw(AssertionError((n, v(n), ver))) for n, ver in (l.split()[0].split("==") for l in open("/tmp/rosy-omx-cell-vision.txt"))]'
+          echo "PYTHONPATH=/opt/rosy-ci/omx-cell-vision${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
 
       - name: Install site Vision verification runtime
         if: contains(toJSON(matrix.invocations), 'operations/overhead/test')
         run: |
           # Test calibration against the deployed Vision runtime, retaining ROS apt packages.
-          pip3 install --no-cache-dir --break-system-packages \
-            --target /tmp/rosy-site-vision-tools -r deploy/site/requirements-vision.txt
-          echo "PYTHONPATH=/tmp/rosy-site-vision-tools${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
+          if [ -d /opt/rosy-ci/site-vision-tools ]; then
+            echo "PYTHONPATH=/opt/rosy-ci/site-vision-tools${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
+          else
+            pip3 install --no-cache-dir --break-system-packages \
+              --target /tmp/rosy-site-vision-tools -r deploy/site/requirements-vision.txt
+            echo "PYTHONPATH=/tmp/rosy-site-vision-tools${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
+          fi
 
-      - name: Install Fleet browser verification tools
+      - name: Fleet browser readiness (Chromium and CJK fonts from the image)
         if: contains(toJSON(matrix.invocations), 'operations/fleet/test') || contains(toJSON(matrix.invocations), 'applications/fleet/test') || contains(toJSON(matrix.invocations), 'test_account_pipeline.py') || contains(toJSON(matrix.invocations), 'test_monitoring_browser.py')
         run: |
-          # The console is Korean: without fonts-noto-cjk, headless Chromium renders
-          # Hangul through Playwright's wide Unifont fallback and 320px layout-fit
-          # assertions (fleet header link tag) see overflow that real browsers do not.
-          apt-get update -qq && apt-get install -y -qq fonts-noto-cjk
-          python3 -m playwright install --with-deps chromium
+          # The console is Korean: without fonts-noto-cjk, headless Chromium renders Hangul through
+          # Playwright's wide Unifont fallback and 320px layout-fit assertions see overflow.
+          fc-list | grep -qi 'noto.*cjk'
+          python3 -c 'from playwright.sync_api import sync_playwright as p; pw = p().start(); pw.chromium.launch().close(); pw.stop()'
 
       - name: Install Pinky raw verification tools
         if: contains(toJSON(matrix.invocations), 'learning/curation/pinky') || contains(toJSON(matrix.invocations), 'learning/training/pinky')
@@ -197,9 +225,13 @@ jobs:
           # Real CDR/MCAP and video tests must run, not skip behind missing host tools.
           # Keep NumPy 2/OpenCV in this job's tool directory; Debian's NumPy has
           # no pip RECORD and must remain available to the ROS base image.
-          pip3 install --no-cache-dir --break-system-packages -c /tmp/rosy-runtime-constraints.txt \
-            --target /tmp/rosy-pinky-raw-tools -r learning/curation/pinky/requirements-raw.txt
-          echo "PYTHONPATH=/tmp/rosy-pinky-raw-tools${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
+          if [ -d /opt/rosy-ci/pinky-raw-tools ]; then
+            echo "PYTHONPATH=/opt/rosy-ci/pinky-raw-tools${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
+          else
+            pip3 install --no-cache-dir --break-system-packages -c /opt/rosy-ci/runtime-constraints.txt \
+              --target /tmp/rosy-pinky-raw-tools -r learning/curation/pinky/requirements-raw.txt
+            echo "PYTHONPATH=/tmp/rosy-pinky-raw-tools${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
+          fi
 
       - name: Install Pinky CPU model comparison tools
         if: contains(toJSON(matrix.invocations), 'learning/training/pinky')
@@ -241,22 +273,24 @@ jobs:
           echo "OPENBLAS_NUM_THREADS=2" >> "$GITHUB_ENV"
           echo "MKL_NUM_THREADS=2" >> "$GITHUB_ENV"
 
+      - name: Download ROS-free platform API wheels
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0 (pinned commit)
+        with:
+          name: rosy-wheelhouse
+          path: /tmp/rosy-platform-wheelhouse
+
       - name: Build and install ROS-free platform API wheels
         run: |
-          # Build actual wheels outside src/ and install before colcon/pytest. This catches
-          # missing package metadata and namespace-wheel ownership instead of adding modules
-          # to PYTHONPATH or treating them as ament packages.
-          # 2026-10-02 정정: --break-system-packages 는 install 계열에만 있는 옵션이다
-          # (pip wheel 은 환경에 설치하지 않으므로 PEP 668 우회가 필요 없다). wheel 줄에서
-          # 떼지 않으면 "no such option" 으로 40 초 만에 죽는다(실행 36967673107).
           wheelhouse=/tmp/rosy-platform-wheelhouse
           mkdir -p "$wheelhouse"
-          pip3 wheel --no-deps --no-build-isolation \
-            --wheel-dir "$wheelhouse" \
-            contracts/foundation contracts/skill contracts/motion contracts/learning operations/account operations/world operations/monitoring middleware/skills/api middleware/skills/manipulation operations/site_execution middleware/robot_execution/local operations/processes/palletizing integrations/robots/omx middleware/devices/omx/agent applications/fleet/gateway
+          if ! ls "$wheelhouse"/*.whl >/dev/null 2>&1; then
+            pip3 wheel --no-deps --no-build-isolation \
+              --wheel-dir "$wheelhouse" \
+              contracts/foundation contracts/skill contracts/motion contracts/learning operations/account operations/world operations/monitoring operations/notifications middleware/skills/api middleware/skills/manipulation operations/site_execution middleware/robot_execution/local operations/processes/palletizing integrations/robots/omx middleware/devices/omx/agent applications/fleet/gateway
+          fi
           pip3 install --break-system-packages --no-cache-dir --no-index \
             --find-links "$wheelhouse" \
-            core_common==0.0.2 rosy-contracts-skill==0.1.0 rosy-contracts-motion==0.1.0 rosy-contracts-learning==0.1.16 rosy-account==0.1.0 rosy-world==0.1.1 rosy-monitoring==0.1.0 rosy-skill-api==0.1.0 rosy-skill-manipulation==0.1.0 rosy-execution==0.1.2 rosy-execution-local==0.1.7 rosy-palletizing==0.1.2 rosy-integration-robot-omx==0.1.2 rosy-app-agent==0.1.3 rosy-app-gateway==0.1.2
+            core_common==0.0.3 rosy-contracts-skill==0.1.1 rosy-contracts-motion==0.1.0 rosy-contracts-learning==0.1.16 rosy-account==0.1.0 rosy-world==0.1.1 rosy-monitoring==0.1.0 rosy-notifications==0.1.0 rosy-skill-api==0.1.0 rosy-skill-manipulation==0.1.0 rosy-execution==0.1.2 rosy-execution-local==0.1.7 rosy-palletizing==0.1.2 rosy-integration-robot-omx==0.1.2 rosy-app-agent==0.1.3 rosy-app-gateway==0.1.2
 
       - name: Build (colcon)
         if: matrix.kind == 'smoke' || matrix.ros == 'overlay'
@@ -304,14 +338,16 @@ jobs:
             base) . /opt/ros/jazzy/setup.sh ;;
           esac
           python3 - <<'PY'
+          import importlib.util
           import json
           import os
+          from pathlib import Path
           import re
           import subprocess
           import sys
 
           # Enable Fleet backend/app and the explicit account SSO journey; leave other CORE browsers opt-in.
-          account_browser = "middleware/core/gateway/test/test_account_pipeline.py"
+          account_browser = "test/integration/core_fleet/test_account_pipeline.py"
           native_ros = {
               "middleware/devices/omx/adapter/test/test_omx_ros_runtime.py": "113",
               "middleware/devices/omx/adapter/test/test_omx_fleet_ros_actionserver.py": "114",
@@ -319,19 +355,28 @@ jobs:
           runs = []
           sys.path.insert(0, "tools/harness")
           from affected_exclusive import dedicated, split_environment
+          from affected_pack import is_serial, serial_prefixes
+          from affected_repo import Repo
+          serial = serial_prefixes(Repo(Path("."), [], [], [], []))
+          has_xdist = importlib.util.find_spec("xdist") is not None
           for paths in json.loads(os.environ["ROSY_INVOCATIONS"]):
               paths, job_environment = split_environment(paths)
+              flags = [p for p in paths if p.startswith("-")]
+              targets = [p for p in paths if not p.startswith("-")]
               # Timing-sensitive ROS fixtures need the same fresh-process environment as
               # test_omx_native_ros_runtime.py. Keep their tests in full AND affected runs.
-              isolated = [p for p in paths if p.split("::", 1)[0] in native_ros]
-              paths = [p for p in paths if p not in isolated]
+              isolated = [p for p in targets if p.split("::", 1)[0] in native_ros]
+              targets = [p for p in targets if p not in isolated]
               for target in native_ros:
-                  if any(target.startswith(p.rstrip("/") + "/") for p in paths if not p.startswith("-")):
-                      paths.append("--ignore=" + target)
+                  if any(target.startswith(p.rstrip("/") + "/") for p in targets):
+                      flags.append("--ignore=" + target)
                       isolated.append(target)
-              browser = [p for p in paths if p.startswith(("operations/fleet/test", "applications/fleet/test")) or p in (account_browser, "test/test_monitoring_browser.py")]
-              rest = [p for p in paths if p not in browser]
-              runs += [(rest, job_environment), (browser, {**job_environment, "ROSY_RUN_BROWSER_TESTS": "1"})]
+              browser = [p for p in targets if p.startswith(("operations/fleet/test", "applications/fleet/test")) or p in (account_browser, "test/test_monitoring_browser.py")]
+              rest = [p for p in targets if p not in browser]
+              if rest:
+                  runs.append(([*rest, *flags], job_environment))
+              if browser:
+                  runs.append(([*browser, *flags], {**job_environment, "ROSY_RUN_BROWSER_TESTS": "1"}))
               for target in isolated:
                   runs.append(([target], {
                       "ROSY_OMX_NATIVE_REQUIRED": "1", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
@@ -344,6 +389,8 @@ jobs:
           sys.path.append("test")
           import known_failures
           quarantine = known_failures.load_known(known_failures.QUARANTINE.read_text(encoding="utf-8"))
+          known_list = (known_failures.load_known(known_failures.LIST.read_text(encoding="utf-8"))
+                        if getattr(known_failures, "LIST", None) is not None and known_failures.LIST.is_file() else {})
           act_cpu_required = os.environ.get("ROSY_ACT_CPU_REQUIRED") == "1"
           status = 0
           for paths, extra in runs:
@@ -358,7 +405,12 @@ jobs:
                       child_env.pop(key, None)
                   print(f"isolated native ROS: domain={child_env['ROS_DOMAIN_ID']} "
                         f"RMW={child_env['RMW_IMPLEMENTATION']} discovery=LOCALHOST plugins=explicit", flush=True)
-              proc = subprocess.Popen([sys.executable, "-m", "pytest", *paths, "-v",
+              targets = [p for p in paths if not p.startswith("-")]
+              use_xdist = (has_xdist and not extra.get("ROSY_RUN_BROWSER_TESTS") and not native_required
+                           and not act_cpu_required and not dedicated(paths)
+                           and not any("::" in p or is_serial(p, serial) for p in targets))
+              xdist_args = ["-n", "auto"] if use_xdist else []
+              proc = subprocess.Popen([sys.executable, "-m", "pytest", *paths, *xdist_args, "-v",
                                        "--continue-on-collection-errors", *known_failures.NO_ROS_LAUNCH_PLUGINS],
                                       env=child_env, stdout=subprocess.PIPE,
                                       stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -380,12 +432,38 @@ jobs:
                       print(f"::warning::FLAKY (passed on rerun, D-762): {' '.join(ids)}", flush=True)
                       code = 0
               print("::endgroup::", flush=True)
-              if (native_required or act_cpu_required) and (code == 5 or re.search(r"\b\d+ skipped\b", "".join(out))):
+              full_out = "".join(out)
+              first_out = full_out.split(known_failures.RERUN_MARKER, 1)[0]
+              target_paths = [p for p in paths if not p.startswith("-")]
+              req_ids = [p for p in target_paths if "::" in p]
+              known_id = lambda nid: any(
+                  k == nid or k.startswith((nid + "[", nid + "::")) or known_failures._matches(nid, k)
+                  for k in known_list
+              )
+              checked_req = [nid for nid in req_ids if not known_id(nid)]
+              has_summary = bool(re.search(r"\bin [0-9.]+s\b", first_out) or "no tests ran" in first_out)
+              if first_out.strip() and checked_req:
+                  missing_req = [
+                      nid for nid in checked_req
+                      if not re.search(rf"(?m)^{re.escape(nid)}(?:\[[^\r\n]*\]|::\S+)?\s+PASSED\b", first_out)
+                      and not re.search(rf"(?m)^PASSED\s+{re.escape(nid)}(?:\[[^\r\n]*\]|::\S+)?\b", full_out)
+                  ]
+                  if missing_req:
+                      print(f"::error::required node id(s) did not pass (skipped/missing): {' '.join(missing_req)}", flush=True)
+                      status = 1
+              _, seen_known, _ = known_failures.compare(first_out, known_list)
+              all_req_known = bool(req_ids) and not checked_req and bool(seen_known)
+              if has_summary and not all_req_known and (len(target_paths) > 1 or bool(req_ids)
+                                  or any(not p.endswith(".py") for p in target_paths)):
+                  if not re.search(r"\b[1-9]\d* passed\b", full_out):
+                      print(f"::error::pytest {' '.join(paths)} passed 0 items (all skipped or empty)", flush=True)
+                      status = 1
+              if (native_required or act_cpu_required) and (code == 5 or re.search(r"\b\d+ skipped\b", full_out)):
                   kind = "ACT CPU" if act_cpu_required else "ROS"
                   print(f"::error::native {kind} fixture must execute without skips: {' '.join(paths)}", flush=True)
                   status = 1
               # 경로가 여럿인데 0건 수집이면 세션 전체가 건너뛰어진 것이다(10-11부터 루트 test/ 가 그랬다).
-              if known_failures.collected_nothing("".join(out), paths):
+              if known_failures.collected_nothing(full_out, paths):
                   print(f"::error::pytest {' '.join(paths)} collected 0 items", flush=True)
                   status = 1
               elif code not in (0, 5):
@@ -435,10 +513,8 @@ jobs:
         run: |
           set -eo pipefail
           . /opt/ros/jazzy/setup.sh
-          cd /tmp
-          apt-get update -qq
-          apt-get download ros-jazzy-slam-toolbox
-          dpkg -x ros-jazzy-slam-toolbox_*.deb /
+          # The image carries the slam_toolbox deb (not installed: the boot smoke needs it absent).
+          dpkg -x /opt/rosy-ci/debs/ros-jazzy-slam-toolbox_*.deb /
           python3 - <<'PY'
           from slam_toolbox.srv import SaveMap
           from std_msgs.msg import String
@@ -467,6 +543,46 @@ jobs:
     runs-on: ${{ inputs.runs_on || 'ubuntu-26.04' }}
     timeout-minutes: 5
     steps:
+      # merge_group.head_sha is the queue's synthetic merge commit, not the PR head; extract pr-N from gh-readonly-queue head_ref to read the PR head SHA.
+      # shortcut: checks only the PR named in head_ref (the group's last PR); a batched group's earlier PRs are not checked, upgrade by listing the queue entries if drain batching matters
+      - name: Cutover drain gate (merge_group)
+        if: github.event_name == 'merge_group' && vars.ROSY_CUTOVER_PHASE == 'drain'
+        env:
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          ALLOW_SHAS: ${{ vars.ROSY_CUTOVER_ALLOW }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys, urllib.request
+
+          allow = set(os.environ.get("ALLOW_SHAS", "").split())
+          head_ref = os.environ.get("HEAD_REF", "")
+          head_sha = os.environ.get("HEAD_SHA", "")
+          match = re.search(r"(?:^|/)pr-(\d+)(?:-|$)", head_ref)
+          pr_sha = ""
+          if match:
+              url = f"https://api.github.com/repos/{os.environ['REPO']}/pulls/{match.group(1)}"
+              req = urllib.request.Request(url, headers={
+                  "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                  "Accept": "application/vnd.github+json",
+              })
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  pr_sha = json.loads(resp.read().decode("utf-8"))["head"]["sha"]
+          candidate = pr_sha or head_sha
+          if not candidate or candidate not in allow:
+              print(f"::error::ROSY_CUTOVER_PHASE=drain: PR head {candidate or '<unknown>'} (ref={head_ref}) is not in ROSY_CUTOVER_ALLOW")
+              sys.exit(1)
+          print(f"cutover drain gate OK: {candidate} allowed")
+          PY
+      # D-1059: the merge commit this green pull_request run tested. A merge queue run reads it back
+      # (tools/harness/affected_queue.py) and repeats the guard set alone when its tree is the same.
+      # It stands before the verdict (tests pin that as the last step), so its own condition keeps a red run silent.
+      - name: Tested commit notice (D-1059)
+        if: github.event_name == 'pull_request' && needs.scope.result == 'success' && needs.test.result == 'success'
+        run: echo "::notice title=rosy-tested-commit::${{ github.sha }}"
+
       - name: All gating jobs passed
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}

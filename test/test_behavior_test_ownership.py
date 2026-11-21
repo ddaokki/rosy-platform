@@ -34,6 +34,9 @@ KNOWN_EXTERNAL_BEHAVIOR_TESTS = frozenset({
     "middleware/core/gateway/test/test_initial_pose.py",
     # D-769 route prior: CORE's bridge publication checked end to end with the camera's control inbox.
     "middleware/core/gateway/test/test_lane_route_publication.py",
+    # D-1051 HTTP-to-CORE seam: /motion/repark admission and the closed-loop sequence on the
+    # real mission arbiter; the pure plan limits are also covered here, kept with the seam.
+    "middleware/core/gateway/test/test_motion_repark.py",
     "middleware/core/gateway/test/test_line_follow.py",
     "middleware/core/gateway/test/test_line_follow_api.py",
     # D-760 rev 3: gateway HTTP serialization of the real manager wait judgement.
@@ -91,7 +94,7 @@ KNOWN_EXTERNAL_BEHAVIOR_TESTS = frozenset({
     # observation, sole writer restriction, original ROS odom adapter and real native
     # owner binding. These require gateway CoreServices/bridge/final writer together;
     # pure Budget/Ledger/motion arithmetic remains under services/test.
-    "middleware/core/gateway/test/station_cycle_sim.py",
+    "test/integration/core_fleet/station_cycle_sim.py",
     "middleware/core/gateway/test/test_cmd_vel_observation.py",
     "middleware/core/gateway/test/test_execution_writer_fence.py",
     "middleware/core/gateway/test/test_execution_odometry.py",
@@ -110,6 +113,8 @@ KNOWN_EXTERNAL_BEHAVIOR_TESTS = frozenset({
     "middleware/core/gateway/test/test_native_execution_binding.py",
     "middleware/core/gateway/test/test_safety_stop_contention.py",
     "middleware/core/gateway/test/test_safety_stop_receipts.py",
+    # D-1005 speed-limit settings wiring through the real safety gate (branch feat/speed-limit-config).
+    "middleware/core/gateway/test/test_speed_limit_settings.py",
     "middleware/core/gateway/test/test_operational_journey.py",
     "middleware/core/gateway/test/test_power.py",
     "middleware/core/gateway/test/test_slam_reset.py",
@@ -123,9 +128,11 @@ KNOWN_EXTERNAL_BEHAVIOR_TESTS = frozenset({
     "middleware/core/gateway/test/test_traffic_policy.py",
     "middleware/core/gateway/test/test_traffic_policy_bridge_contract.py",
     "middleware/core/gateway/test/test_vision_preview.py",
-    "test/test_footprint_profiles.py",
+    "test/test_app_ownership_contracts.py",  # D-1005 app-side ownership of the speed settings
+ "test/test_footprint_profiles.py",
     "test/test_nav2_behavior_trees.py",  # D-1009 behavior trees and the launch params that point at them
     "test/test_nav2_profile_limits.py",
+    "test/test_omx_demonstration.py",
     "test/test_robot_runtime.py",
     # feat/lane-network-junctions, written 2026-09-23..24 alongside D-184's
     # acceptance and brought in by the main merge. They drive CORE's own
@@ -149,6 +156,34 @@ KNOWN_EXTERNAL_BEHAVIOR_TESTS = frozenset({
     # the sensing node's pure core (control.loc_assist), CORE's relay and app, and
     # Fleet's client against each other, so it belongs to no single package.
     "middleware/core/gateway/test/test_localization_cross_lane.py",
+    # 2026-11-19 D-1046: CORE's SLAM fallback wiring is tested against the drive supervisor
+    # (drive.behaviors.localization.slam_fallback) it starts, the same cross-lane seam as above.
+    "middleware/core/gateway/test/test_slam_fallback_wiring.py",
+    # 2026-11-20 split round 4: vision (perception) + pinky drive tests that moved out of
+    # middleware/perception/test so the vision suite imports no drive module. Each runs a
+    # perception module against a drive module, so it belongs to neither app alone.
+    "test/integration/vision_pinky/test_calibration_certificate.py",
+    "test/integration/vision_pinky/test_calibration_profile.py",
+    "test/integration/vision_pinky/test_calibration_runtime.py",
+    "test/integration/vision_pinky/test_camera_detection.py",
+    "test/integration/vision_pinky/test_camera_policy.py",
+    "test/integration/vision_pinky/test_configured_operation.py",
+    "test/integration/vision_pinky/test_escape_obstacle_gate.py",
+    "test/integration/vision_pinky/test_footprint_guard.py",
+    "test/integration/vision_pinky/test_frontier.py",
+    "test/integration/vision_pinky/test_lidar_guard.py",
+    "test/integration/vision_pinky/test_observation.py",
+    "test/integration/vision_pinky/test_parking_offline.py",
+    "test/integration/vision_pinky/test_policy_handoff.py",
+    "test/integration/vision_pinky/test_precision_odom_pause.py",
+    "test/integration/vision_pinky/test_range_filter.py",
+    "test/integration/vision_pinky/test_return_floor_evidence.py",
+    "test/integration/vision_pinky/test_rotation_envelope.py",
+    "test/integration/vision_pinky/test_rotation_trial.py",
+    "test/integration/vision_pinky/test_route.py",
+    "test/integration/vision_pinky/test_scan_acceptance.py",
+    "test/integration/vision_pinky/test_sensing_only.py",
+    "test/integration/vision_pinky/test_wall_tracker.py",
     # D-964: test/learning/perception now imports perception_runtime, not control, so its
     # eight model intake/signing/replay suites left this list.
 })

@@ -25,7 +25,11 @@ The importable Python package of the `core_common` module: config loading, ident
 | `robot_state.py` | One five-state robot state for buzzer, lamp, LCD, dashboard (D-260); stdlib only, also loaded by the boot display |
 | `device_poll.py` | Shared HTTP polling with a unified failure vocabulary (D-352/353); stdlib only |
 | `discover.py` | mDNS/DNS-SD discovery with zeroconf, avahi, dns-sd fallbacks (D-354); optional, never required |
+| `camera_quality.py` | Photometric screening of original frames and the two-camera `Readiness` gate (policy omx-photometric-v3); numpy only inside `frame_quality`. `deploy/robot/omx/camera_quality.py` is a shim |
 | `intent.py` | Translates operator intent into robot tasks or site commands; never takes ROS topic names |
+| `perception_model.py` | `rosy.perception.model/1·2` learned-model manifest (D-356/D-423): schema, roles, classes, input spec, file hashes; stdlib only. Shared by learning tools and the robot runtime; `perception_runtime.perception.learned.manifest` re-exports it |
+| `startup_profile.py` | Pure startup selection of the legacy full stack (moved from drive/calibration so `robot.launch.py` imports no drive module). Process selection never grants motion readiness |
+| `navigation_options.py` | `STRATEGIES` and `validate_options` for bounded navigation sessions; imported by `drive/tracking/navigation_session.py` and `robot_web/web_http.py` |
 | `succession.py` | Deterministic leader choice from roster plus dead set, so two robots cannot appoint two leaders |
 
 ## Subdirectories

@@ -88,6 +88,25 @@ from core.system.host_files import HostFileExchange
 from core_features.waypoints.manager import WaypointManager
 
 
+
+def _build_slam_fallback(config: dict, **parts: Any):
+    """SLAM -> wall map fallback (2026-11-18): whatever goes wrong here (import, config, wiring) must not take CORE down."""
+    try:
+        from core.slam_fallback_wiring import build_slam_fallback
+        return build_slam_fallback(config, **parts)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).exception("slam fallback unavailable: CORE continues without it")
+        try:  # R4: a switch may be owed (marker) or we cannot tell: then goals stay refused instead of opening
+            from core_features.localization.slam_fallback import STATE_NAME, state_dir
+            owed = (state_dir() / STATE_NAME).exists()
+        except Exception:  # noqa: BLE001
+            owed = True
+        assist = parts.get("assist")
+        if owed and assist is not None:
+            assist.hold = lambda: "slam_fallback_unavailable"
+            logging.getLogger(__name__).error("slam fallback unavailable with a switch owed: goals are refused")
+        return None
+
 @dataclass
 class CoreServices:
     config: dict[str, Any]
@@ -142,6 +161,7 @@ class CoreServices:
     # D-525 signal advice, display only: kept off LineFollowManager so no decision can read it.
     line_advice: AdviceStore = field(default_factory=AdviceStore)
     arm_policy: Any = field(default=None, repr=False)  # Explicit installed OMX session only.
+    slam_fallback: Any = None  # inert unless runtime.navigation_backend is slam (ROS-free supervisor)
 
     @classmethod
     def build(cls, config: dict[str, Any], profile: RobotProfile,
@@ -292,7 +312,8 @@ class CoreServices:
             status = traffic_policy.reset("estop")
             state.set_traffic_policy(status)
         safety.estop_listeners.append(reset_traffic_policy)
-        trip_lease = build_trip_lease(events, state, modes, safety, line_follow, command, nav)
+        trip_lease = build_trip_lease(events, state, modes, safety, line_follow, command, nav,
+                                      float(safety_cfg.get("charge_return_linear", 0.10)))
         if station_docking is not None:
             station_docking.return_lease_probe = trip_lease.matches_nowait
         runtime_probe = HostRuntimeProbe(
@@ -302,6 +323,16 @@ class CoreServices:
         localization, loc_mission = wire_assist(events, lambda: identity.robot_id, nav=nav, line_follow=line_follow,
             command=command, state=state, modes=modes, swarm=swarm, docking=docking, safety=safety, traffic_policy=traffic_policy,
             mission_config=mission_config(config.get("localization_mission")))
+        if loc_mission is not None:
+            lease_halt = trip_lease.halt
+
+            def halt_with_repark(reason: str) -> None:
+                loc_mission.repark.cancel()  # D-1051: expiry or takeover also ends a re-park in flight
+                lease_halt(reason)
+            trip_lease.halt = halt_with_repark
+        if str(navigation_backend or "").strip().lower() == "slam":
+            from core.slam_localization import slam_localization_provider
+            state.set_localization_provider(slam_localization_provider(state, state._localization_provider))
         fleet_agent = FleetAgent(state, events, config, identity)
         fleet_agent.junction_signal_request = line_follow.junction_signal_request
         fleet_agent.junction_signal_answer = line_follow.junction_signal_answer
@@ -325,6 +356,9 @@ class CoreServices:
         fleet_loss = build_fleet_loss(config, events=events, fleet_agent=fleet_agent, nav=nav,
                                       safety=safety, localization=localization)
 
+        slam_fallback = _build_slam_fallback(
+            config, state=state, nav=nav, command=command, modes=modes, line_follow=line_follow, docking=docking,
+            swarm=swarm, assist=localization, readiness=readiness, events=events)
         maps = MapSnapshotStore()
         nav.costmap_provider = lambda: maps.get_costmap("global")  # D-1009 route pass points
         return cls(config=config, identity=identity, profile=profile, capability=capability, fleet_agent=fleet_agent,
@@ -341,7 +375,7 @@ class CoreServices:
                    audit=audit, calibration=calibration, trip_lease=trip_lease,
                    adapter_registry=adapter_registry, pilot_recording=PilotRecordingGuard(events=events),
                    dock_feed=dock_feed, station_docking=station_docking, localization=localization, loc_mission=loc_mission,
-                   fleet_loss=fleet_loss, peers=peers, peer_beacon=peer_beacon,
+                   fleet_loss=fleet_loss, peers=peers, peer_beacon=peer_beacon, slam_fallback=slam_fallback,
                    approval_trials=ApprovalTrials(
                        state, command, safety, lambda: line_follow.config,
                        Path(os.environ.get("STATE_DIRECTORY", "/var/lib/rosy/core")) / "navigation-approval"))

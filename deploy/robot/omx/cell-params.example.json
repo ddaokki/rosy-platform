@@ -157,6 +157,12 @@
    "source": "measured",
    "evidence": "2026-10-28 facts 19: 30 mm container, jaws 15 mm below the top"
   },
+  "auto.neighbour_clear_mm": {
+   "value": 0.0,
+   "unit": "mm",
+   "source": "default",
+   "evidence": "The measured clearance is configured per cell."
+  },
   "auto.clear_mm": {
    "value": 55.0,
    "unit": "mm",
@@ -997,5 +1003,71 @@
   "unit": "m",
   "source": "measured",
   "evidence": "2026-10-29: the floor's 0.08 view is 0.074 above its surface; over the Pinky tray an absolute 0.08 knocked a box off"
+ },
+ "jaw_side.other_mm": {
+  "value": 54.0,
+  "unit": "mm",
+  "source": "measured",
+  "evidence": "2026-11-17 replay of 73 saved remap tries (arm_a 20261115-222550, arm_b 20261116-110919): the other jaw's blob 57.8 mm (arm_a, n 11) and 52.3 mm (arm_b far points, n 36) from the reference jaw. 2026-11-17 TCP-labelled arm_a remap replay (remap_marks, 4 seen pairs, map rms 3.1 mm): 52.1, 52.3, 55.1, 55.2, 55.6 mm through the TCP map, pair middles 0.3-8.7 mm from the TCP; the TCP = jaws' middle model (each jaw other_mm/2 from the TCP) holds"
+ },
+ "jaw_side.other_deg": {
+  "value": 79.0,
+  "unit": "deg",
+  "source": "measured",
+  "evidence": "2026-11-17 replay of 73 saved remap tries (arm_a 20261115-222550, arm_b 20261116-110919): at FK yaw + 78.1 (arm_a, remap yaw 0) and + 78.9 deg (arm_b, remap yaw -90); either arm's value alone put the other arm's marks within 15 px. 2026-11-17 TCP-labelled arm_a remap replay: 67.0, 79.4, 87.7, 90.6 deg (and -98.4 = 81.6 seen from the other jaw) through the TCP map; arm_a 17:00 pivot free fit (no jaw params) 71 deg, 53.6 mm"
+ },
+ "jaw_side.roi_px": {
+  "value": 45.0,
+  "unit": "px",
+  "source": "tuned",
+  "evidence": "2026-11-17 replay of 73 saved remap tries (arm_a 20261115-222550, arm_b 20261116-110919): 35/45 px kept 14/16, 15/21, 36/36 within 15 px; 60 px let a wrong blob into arm_b (spread 12 px). Covers the unknown reference-jaw radius (about 20 mm) when pivot.geometry is not stated"
+ },
+ "jaw_side.band_mm": {
+  "value": 18.0,
+  "unit": "mm",
+  "source": "theory",
+  "evidence": "2026-11-17 live D435: temporal depth noise p99 5.3 mm; container tops 45-60 mm under the jaws at z_view 0.10-0.125. Not yet tested on saved jaw depth frames"
+ },
+ "jaw_side.above_mm": {
+  "value": 74.0,
+  "unit": "mm",
+  "source": "theory",
+  "evidence": "tcp_x_m 0.074: the gripper from the TCP up to the wrist axis, whose linkage also changes when the jaws open"
+ },
+ "jaw_side.depth_band": {
+  "value": 0,
+  "unit": "flag",
+  "source": "default",
+  "evidence": "2026-11-17 independent review of the one-visible-jaw pivot (disagree for a first real pivot): off until a real pivot's saved depth.raw has been looked at; the band is untested on jaw frames"
+ },
+ "jaw_side.validated_arm_a": {
+  "value": 0,
+  "unit": "flag",
+  "source": "default",
+  "evidence": "2026-11-17 independent review of the one-visible-jaw pivot (disagree for a first real pivot): a bias from other-jaw marks alone rests on jaw_side.other_mm/other_deg; on after a real arm_a pivot shows both sides agree"
+ },
+ "jaw_side.validated_arm_b": {
+  "value": 0,
+  "unit": "flag",
+  "source": "default",
+  "evidence": "2026-11-17 independent review of the one-visible-jaw pivot (disagree for a first real pivot): as arm_a"
+ },
+ "jaw_side.validated_arm_s": {
+  "value": 0,
+  "unit": "flag",
+  "source": "default",
+  "evidence": "2026-11-17 independent review of the one-visible-jaw pivot (disagree for a first real pivot): as arm_a"
+ },
+ "pivot.side_agree_mm": {
+  "value": 3.0,
+  "unit": "mm",
+  "source": "default",
+  "evidence": "2026-11-17 independent review of the one-visible-jaw pivot (disagree for a first real pivot): reference- and other-jaw marks' mean TCP centres; verify.mark_sigma_mm is 3 mm"
+ },
+ "pivot.keep_frames": {
+  "value": 20,
+  "unit": "count",
+  "source": "default",
+  "evidence": "2026-11-17 independent review of the one-visible-jaw pivot (disagree for a first real pivot): newest pivot-frame folders kept per site (one pivot of 6-7 yaws with depth is a few MB)"
  }
 }

@@ -17,7 +17,16 @@ from pathlib import Path
 
 import land_isolation
 
-GUARDS = ("test/architecture", "test/test_harness_contracts.py", "test/test_behavior_test_ownership.py")
+GUARDS = (
+    "test/architecture",
+    "test/test_harness_contracts.py",
+    "test/test_behavior_test_ownership.py",
+    "test/test_release_boundary_guards.py",
+    "test/test_secret_public_provenance.py",
+    "test/test_robot_literals.py",
+    "test/test_no_cross_host_dds.py",
+    "test/test_module_functional_surface.py",
+)
 
 
 def first(wt: Path, args, invocations: list[list[str]], logdir: Path, round_no: int | str, run_tests,

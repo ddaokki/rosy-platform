@@ -53,6 +53,7 @@ def test_help_text_inside_a_forwarded_value_is_not_a_help_request(monkeypatch):
     argv = ["--tests", "test/example.py --help"]
     calls = []
     monkeypatch.setattr(tool.subprocess, "call", lambda *a, **k: 0)  # land.py --precheck has its own tests
+    monkeypatch.setattr(tool, "too_big", lambda cwd: None)  # its own test below
     monkeypatch.setattr(tool, "start", lambda cwd, args, now, launch: (
         calls.append(args) or ("snapshot", Path("log"))))
     assert tool.main(argv) == 0
@@ -111,6 +112,22 @@ def test_main_and_snapshot_branches_are_refused(repo):
         tool.start(main, [], NOW, lambda *a: None)
 
 
+def test_a_landing_ended_on_purpose_says_why_in_stopped_and_log(repo):
+    # 11-19: rollups and newer-HEAD replacements taskkill'ed land.py (exit 1); .stopped then read "land.py exit 1" only
+    main, dev = repo
+    snap, log = tool.start(dev, [], NOW, lambda *a: None)
+    tree = log.parent / log.name.removesuffix(".log")
+
+    def killed(argv, cwd, stdout, stderr, **kw):
+        tool._room().note_stop({"worktree": str(tree)}, "rolled into land/x-rollup")
+        return 1
+    assert tool.supervise(tree, snap, [], run=killed) == 1
+    stopped = (tree.parent / (tree.name + ".stopped")).read_text(encoding="utf-8")
+    assert stopped.startswith("land.py exit 1") and "rolled into land/x-rollup" in stopped
+    assert "rolled into land/x-rollup" in log.read_text(encoding="utf-8")
+    assert not (tree.parent / (tree.name + ".killed")).exists()
+
+
 @pytest.mark.parametrize("lands", [True, False])
 def test_supervise_cleans_up_only_a_landed_snapshot(repo, lands):
     main, dev = repo
@@ -129,6 +146,21 @@ def test_supervise_cleans_up_only_a_landed_snapshot(repo, lands):
     assert tree.exists() is not lands
     assert bool(_git(main, "branch", "--list", snap)) is not lands
     assert (tree.parent / (tree.name + ".stopped")).exists() is not lands
+
+
+def test_a_supervisor_copy_beside_its_log_finds_mains_land_queue(tmp_path, monkeypatch):
+    """11-18: the copy in <git-common-dir>/rosy-land-wt crashed with "No module named 'land_queue'" on a full queue."""
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "land_queue.py").write_text("WHERE = 'main tools'\n")
+    copy = tmp_path / ".git" / "rosy-land-wt" / "land-fix-x-20261118000000.land_async.py"
+    copy.parent.mkdir(parents=True)
+    copy.write_bytes((ROOT / "tools" / "land_async.py").read_bytes())
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.delitem(sys.modules, "land_queue", raising=False)
+    spec = importlib.util.spec_from_file_location("land_async_copy", copy)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module._queue().WHERE == "main tools"
 
 
 @pytest.mark.parametrize("room", [True, False])
@@ -164,6 +196,9 @@ def test_a_landing_refused_only_by_a_full_queue_waits_for_room(repo, room):
     ("OSError: [WinError 1450] Insufficient system resources", 4, True),
     ("fatal: Out of memory, malloc failed (tried to allocate 1884142 bytes)", 4, True),
     ("[land] STOP: 1 new failure(s): test_x", 1, True),
+    ("[land] STOP: pytest a exited 255 (log a.txt); not landing\npytest b exited 255 (log b.txt); not landing", 4, True),
+    ("[land] STOP: pytest a 1 new failure(s) (log a.txt); not landing\npytest b exited 255 (log b.txt); not landing",
+     1, True),  # a real failure beside a lost host: the owner's stop, no rerun
 ])
 def test_only_a_laptop_resource_shortage_reruns_land_and_only_a_few_times(repo, monkeypatch, last_line, attempts, stopped):
     _, dev = repo
@@ -202,10 +237,28 @@ def test_a_landing_recovers_after_a_resource_shortage(repo, monkeypatch):
     assert not (tree.parent / (tree.name + ".stopped")).exists()
 
 
+def test_one_freed_slot_wakes_only_the_oldest_waiting_supervisor(tmp_path, monkeypatch):
+    """11-18: every queue-full supervisor polled and re-ran land.py at once; now the oldest alone does."""
+    import threading
+    q, slots, real_sleep, got = tool._queue(), [1], time.sleep, {}
+    monkeypatch.setattr(q, "full", lambda qdir, lane="": None if slots and slots.pop() else "landing queue full")
+    monkeypatch.setattr(q, "queue_dir", lambda tree: tree)
+    monkeypatch.setattr(q, "lane_of", lambda tree, ref="HEAD": "")
+    monkeypatch.setattr(time, "sleep", lambda s: real_sleep(0.01))
+    threads = [threading.Thread(target=lambda n=n: got.update({n: tool.wait_for_room(tmp_path / n, time.monotonic() + 1)}))
+               for n in "abc"]
+    for t in threads:  # a starts waiting first
+        t.start()
+        real_sleep(0.1)
+    for t in threads:
+        t.join()
+    assert got == {"a": True, "b": False, "c": False}
+
+
 def test_expired_room_deadline_refuses_even_a_free_queue(repo, monkeypatch):
     _, dev = repo
     monkeypatch.setattr(tool.time, "monotonic", lambda: 11)
-    monkeypatch.setattr(tool._queue(), "full", lambda qdir: None)
+    monkeypatch.setattr(tool._queue(), "full", lambda qdir, lane="": None)
     assert not tool.wait_for_room(dev, 10)
 
 
@@ -263,6 +316,21 @@ def test_the_supervisor_never_holds_the_callers_worktree(tmp_path, monkeypatch):
     assert Path(log.read_text(encoding="utf-8").strip()) == log.parent
 
 
+def test_detach_falls_back_when_the_job_object_forbids_breakaway(monkeypatch, tmp_path):
+    seen = []
+
+    def popen(*args, **kwargs):
+        seen.append(flags := kwargs.get("creationflags", 0))
+        if flags & 0x01000000:  # CREATE_BREAKAWAY_FROM_JOB: the parent job object refuses it
+            raise PermissionError(5, "Access is denied.")
+        return object()
+
+    monkeypatch.setattr(tool.subprocess, "Popen", popen)
+    assert tool.detach([sys.executable, "-c", "pass"], tmp_path / "d.log") is not None
+    assert seen == ([0x00000008 | 0x00000200 | 0x01000000, 0x00000008 | 0x00000200]
+                    if os.name == "nt" else [0])
+
+
 def _ticket(main: Path, name: str, **row) -> Path:
     qdir = main / ".git" / "rosy-land-queue"
     qdir.mkdir(exist_ok=True)
@@ -299,10 +367,10 @@ def test_requeueing_a_head_the_live_snapshot_holds_reuses_it(repo, monkeypatch):
 
 
 @pytest.mark.parametrize("room_after", [2, None])
-def test_a_full_queue_at_queue_time_is_polled_then_stops(repo, monkeypatch, room_after):
+def test_a_full_queue_at_queue_time_is_polled_then_stops(repo, monkeypatch, capsys, room_after):
     _, dev = repo
     checks, clock = [], [0.0]
-    monkeypatch.setattr(tool._queue(), "full", lambda qdir: None if room_after and len(checks) >= room_after
+    monkeypatch.setattr(tool._queue(), "full", lambda qdir, lane="": None if room_after and len(checks) >= room_after
                         else checks.append(1) or "landing queue full (12/12 tickets)")
     monkeypatch.setattr(tool.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(tool.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
@@ -310,9 +378,54 @@ def test_a_full_queue_at_queue_time_is_polled_then_stops(repo, monkeypatch, room
         assert tool.start(dev, [], NOW, lambda *a: None)[0] == "land/feat/x-20261028044000"
         assert clock[0] == 2 * tool.FULL_POLL_S
     else:
-        with pytest.raises(SystemExit, match="queue full .*waited 30 min"):
+        with pytest.raises(SystemExit) as stop:
             tool.start(dev, [], NOW, lambda *a: None)
+        assert stop.value.code == 3  # not 0: a caller's background command must not read it as queued
+        err = capsys.readouterr().err
+        assert "[land-async] NOT QUEUED: feat/x: landing queue full" in err and "after 30 min" in err
         assert clock[0] >= tool.FULL_WAIT_S and not _git(dev, "branch", "--list", "land/*")
+
+
+def test_not_queued_keeps_one_pending_request_for_the_named_branch(repo, monkeypatch, capsys):
+    """NOT QUEUED keeps the request for land_tick's requeue pass, for --branch from main too (not main itself)."""
+    main, dev = repo
+    clock = [0.0]
+    monkeypatch.setattr(tool._queue(), "full", lambda qdir, lane="": "landing queue full (12/12 tickets)")
+    monkeypatch.setattr(tool.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(tool.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    for cwd, branch in ((dev, None), (main, "feat/x")):
+        with pytest.raises(SystemExit) as stop:
+            tool.start(cwd, ["--tests", "auto"], NOW, lambda *a: None, branch=branch)
+        assert stop.value.code == 3
+        err = capsys.readouterr().err
+        assert "kept as" in err and "run land_async.py again" not in err
+        (path,) = tool._queue().queue_dir(dev).glob("pending-*.json")
+        row = json.loads(path.read_text(encoding="utf-8"))
+        assert row["branch"] == "feat/x" and row["ref"] == _git(dev, "rev-parse", "feat/x")
+        assert row["args"] == ["--tests", "auto"]
+        clock[0] = 0.0
+
+
+def test_not_queued_preserves_allow_big_for_land_tick_relaunch(repo, monkeypatch):
+    """NOT QUEUED keeps --allow-big in pending-*.json without leaking it into land.py's argv."""
+    main, _ = repo
+    clock, state, launched = [0.0], {"full": "landing queue full (12/12 tickets)"}, []
+    monkeypatch.chdir(main)
+    monkeypatch.setattr(tool, "MAX_OWN_COMMITS", 0)
+    monkeypatch.setattr(tool, "precheck_branch", lambda *a: 0)
+    monkeypatch.setattr(tool._queue(), "full", lambda qdir, lane="": state["full"])
+    monkeypatch.setattr(tool.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(tool.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(tool, "detach", lambda argv, log: launched.append(argv))
+    with pytest.raises(SystemExit) as stop:
+        tool.main(["--branch", "feat/x", "--allow-big", "cannot split UI bundle", "--tests", "auto"])
+    assert stop.value.code == 3
+    (path,) = tool._queue().queue_dir(main).glob("pending-*.json")
+    row = json.loads(path.read_text(encoding="utf-8"))
+    assert row["args"] == ["--tests", "auto", "--allow-big", "cannot split UI bundle"]
+    state["full"] = None
+    assert tool.main(["--branch", row["branch"], *row["args"]]) == 0
+    assert launched and launched[0][launched[0].index("--supervise") + 3:] == ["--tests", "auto"]
 
 
 def test_a_finished_landing_removes_the_older_snapshots_it_covers(repo, monkeypatch, tmp_path):
@@ -682,12 +795,53 @@ def test_orphans_lists_a_snapshot_whose_supervisor_died_unstopped(repo):
     assert tool.orphans(dev, now=tree.stat().st_mtime) == []  # a live ticket still owns it
 
 
+def test_a_landing_too_big_or_too_old_is_refused_before_a_snapshot_unless_said_why(repo, monkeypatch, capsys):
+    """11-14: unlanded branches held up to 269 commits; landed ones took median 6, max 37 (merges not counted)."""
+    main, dev = repo
+    monkeypatch.chdir(dev)
+    assert tool.too_big(dev) is None
+    _git(dev, "merge", "-q", "--no-ff", "--no-edit", "main")  # a merge of main is not an own commit
+    monkeypatch.setattr(tool, "MAX_OWN_COMMITS", 0)
+    assert "1 own commits not in main" in tool.too_big(dev)
+    with pytest.raises(SystemExit, match="refused: 1 own commits"):
+        tool.main(["--tests", "auto"])
+    with pytest.raises(SystemExit, match="needs a reason"):
+        tool.main(["--allow-big", " ", "--tests", "auto"])
+    monkeypatch.setattr(tool, "MAX_OWN_COMMITS", 40)
+    assert "days old" in tool.too_big(dev, now=time.time() + (tool.MAX_AGE_DAYS + 1) * 86400)
+    assert not (Path(_git(dev, "rev-parse", "--git-common-dir")) / tool.HOLDER).exists()  # nothing queued
+
+
+def test_a_main_red_stop_goes_again_once_main_no_longer_has_its_ids_open(repo, monkeypatch):
+    """11-13: ~20 landings sat stopped for hours on one red main until someone resumed them by hand."""
+    import land_mainred
+    main, dev = repo
+    snap, log = tool.start(dev, [], NOW, lambda *a: None)
+    tree = log.parent / log.name.removesuffix(".log")
+    (tree.parent / (tree.name + ".stopped")).write_text("land.py exit 1\n")
+    with open(log, "a", encoding="utf-8") as out:
+        out.write("NEW       pkg/test/test_a.py::test_a\n[land] STOP: NEW failure in pkg/test/test_a.py;"
+                  " MAIN-RED: every NEW id already failed on main 8b65ceaa0f (rosy-main-red.jsonl); not rerun\n")
+    opened = {"pkg/test/test_a.py::test_a": {}}
+    monkeypatch.setattr(land_mainred, "state", lambda wt: opened)
+    assert tool.orphans(dev, now=tree.stat().st_mtime + 30 * 3600) == []  # main still red there: keep waiting
+    opened.clear()
+    assert tool.orphans(dev, now=tree.stat().st_mtime + 30 * 3600) == [tree.name]
+    mark = tree.parent / (tree.name + ".auto-resume")  # resumed once at this main: it stopped again, no loop
+    mark.write_text(_git(dev, "rev-parse", "main"), encoding="utf-8")
+    assert tool.orphans(dev, now=tree.stat().st_mtime + 30 * 3600) == []
+    mark.unlink()
+    with open(log, "a", encoding="utf-8") as out:
+        out.write("[land] STOP: lint failed (exit 1):\n")
+    assert tool.orphans(dev, now=tree.stat().st_mtime) == []  # the owner's own stop waits for the owner
+
+
 def test_a_waiter_never_replaces_a_landing_that_started_while_it_waited(repo, monkeypatch):
     """11-09 review: an older call sleeping on a full queue must not stop the owner's newer re-queue."""
     main, dev = repo
     state = {"full": True}
 
-    def full(qdir):
+    def full(qdir, lane=""):
         if state["full"]:
             state["full"] = False
             _ticket(main, "0001", branch="land/feat/x-20261028050000")  # queued meanwhile, from a newer HEAD
@@ -710,7 +864,7 @@ def test_a_stopped_rollup_splits_itself_from_mains_checkout(tmp_path, monkeypatc
     rollup = "land/fix/land-rollup-20261109000000-20261109000000"
     monkeypatch.setattr(tool, "git", lambda cwd, *a, **k: str(repo / ".git"))
     seen = []
-    launch = lambda argv, log, cwd=None: seen.append((argv[-2:], log.name, cwd))  # noqa: E731
+    launch = lambda argv, log, cwd=None: seen.append((argv[4:], log.name, cwd))  # noqa: E731
     tool.split_rollup(tree, rollup, launch)
     assert seen == [], "no .members record: not a rollup land_rollup built"
     (tree.parent / (tree.name + ".members")).write_text("[]", encoding="utf-8")
@@ -721,6 +875,190 @@ def test_a_stopped_rollup_splits_itself_from_mains_checkout(tmp_path, monkeypatc
     monkeypatch.delenv("ROSY_ROLLUP_MIXED")
     tool.split_rollup(tree, rollup, launch, reason="[land] STOP: landing queue full (12/12 tickets)")
     assert seen == [], "halves would stop on the same full queue"
-    tool.split_rollup(tree, rollup, launch, reason="[land] STOP: NEW failure")
+    tool.split_rollup(tree, rollup, launch, reason="[land] STOP: NEW failure in a (log x); not landing")
     tool.split_rollup(tree, rollup, launch, reason="[land] STOP: NEW failure")  # a retried supervisor
+    assert seen == [(["split", tree.name, "bisect"], tree.name + ".split.log", repo)]
+    (tree.parent / (tree.name + ".split")).unlink()
+    seen.clear()
+    tool.split_rollup(tree, rollup, launch, reason="")  # killed or expired: no verdict, members go back alone
     assert seen == [(["split", tree.name], tree.name + ".split.log", repo)]
+    assert tool.verdict(["[land] STOP: x", "pytest a (log l)", "[remote-pytest] progress"]).startswith("[land] STOP: x")
+    assert tool.verdict(["[remote-pytest] serial: browser job"]) == ""
+
+
+def test_branch_option_queues_without_a_branch_worktree_and_checks_errors(repo, monkeypatch):
+    main, dev = repo
+    _git(main, "branch", "feat/plumbing", _git(dev, "rev-parse", "HEAD"))
+    launched = []
+    snap, log = tool.start(main, ["--tests", "auto"], NOW, lambda argv, log: launched.append(argv),
+                           branch="feat/plumbing")
+    assert snap == "land/feat/plumbing-20261028044000"
+    tree = log.parent / log.name.removesuffix(".log")
+    assert _git(tree, "rev-parse", "HEAD") == _git(main, "rev-parse", "refs/heads/feat/plumbing")
+    assert _git(main, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+    assert launched[0][-4:] == [str(tree), snap, "--tests", "auto"]
+    for bad in ("main", "HEAD", "land/feat/x-1", "feat/missing"):
+        with pytest.raises(SystemExit):
+            tool._precheck_mod().resolve_branch(main, bad)
+    (dev / "a.txt").write_text("dirty\n")
+    with pytest.raises(SystemExit, match="uncommitted changes"):
+        tool._precheck_mod().resolve_branch(main, "feat/x")
+
+
+def test_main_branch_option_parses_and_checks_too_big(repo, monkeypatch):
+    main, dev = repo
+    _git(main, "branch", "feat/plumbing", _git(dev, "rev-parse", "HEAD"))
+    monkeypatch.chdir(main)
+    monkeypatch.setattr(tool, "MAX_OWN_COMMITS", 0)
+    with pytest.raises(SystemExit, match="refused: 1 own commits"):
+        tool.main(["--branch", "feat/plumbing", "--tests", "auto"])
+    with pytest.raises(SystemExit, match="--branch needs"):
+        tool.main(["--branch"])
+    monkeypatch.setattr(tool, "MAX_OWN_COMMITS", 40)
+    calls = []
+    monkeypatch.setattr(tool, "precheck_branch", lambda cwd, b, words: calls.append((b, words)) or 0)
+    monkeypatch.setattr(tool, "start", lambda cwd, args, now, launch, branch=None: (
+        calls.append((branch, args)) or ("land/feat/plumbing-1", Path("log"))))
+    assert tool.main(["--branch=feat/plumbing", "--tests", "auto", "--mixed", "ok"]) == 0
+    assert calls == [("feat/plumbing", ["--mixed", "ok"]), ("feat/plumbing", ["--tests", "auto", "--mixed", "ok"])]
+
+
+def test_supervise_prunes_clean_landed_worktrees_and_never_fails_on_prune_error(repo, monkeypatch, capsys):
+    main, dev = repo
+    done = main / ".worktrees" / "done"
+    dirty = main / ".worktrees" / "dirty"
+    _git(main, "worktree", "add", "-q", "-b", "feat/done", str(done), "main")
+    _git(main, "config", "branch.feat/done.description", "owner: t <t@example.invalid>")
+    (done / "done.txt").write_text("done\n", encoding="utf-8")
+    _git(done, "add", "done.txt")
+    _git(done, "commit", "-q", "-m", "done")
+    _git(main, "merge", "-q", "--ff-only", "feat/done")
+    _git(main, "worktree", "add", "-q", "-b", "feat/dirty", str(dirty), "main")
+    (dirty / "dirty.txt").write_text("dirty\n", encoding="utf-8")
+    _git(dirty, "add", "dirty.txt")
+    _git(dirty, "commit", "-q", "-m", "dirty")
+    _git(main, "merge", "-q", "--ff-only", "feat/dirty")
+    (dirty / "wip.txt").write_text("wip\n", encoding="utf-8")
+
+    snap, log = tool.start(dev, [], NOW, lambda *a: None)
+    tree = log.parent / log.name.removesuffix(".log")
+
+    def fake_land(argv, cwd, stdout, stderr, **kw):
+        _git(main, "merge", "-q", "--no-edit", _git(Path(cwd), "rev-parse", "--abbrev-ref", "HEAD"))
+        return 0
+
+    assert tool.supervise(tree, snap, [], run=fake_land) == 0
+    assert not done.exists() and dirty.is_dir()
+
+    (dev / "a.txt").write_text("3\n", encoding="utf-8")
+    _git(dev, "commit", "-qam", "change 2")
+    snap2, log2 = tool.start(dev, [], NOW.replace(second=1), lambda *a: None)
+    tree2 = log2.parent / log2.name.removesuffix(".log")
+    import worktrees
+    monkeypatch.setattr(worktrees, "prune", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("lock held")))
+    assert tool.supervise(tree2, snap2, [], run=fake_land) == 0
+    assert not tree2.exists() and "worktree prune skipped: lock held" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("verdict", [True, False])
+def test_a_rollup_killed_without_a_verdict_is_not_bisected(repo, monkeypatch, verdict):
+    """11-17: land_tick killed a running rollup's land.py (exit 1, last line mid pytest); the supervisor then split
+    it on that progress line. Only a land.py STOP is a verdict to bisect on."""
+    main, dev = repo
+    snap, log = tool.start(dev, [], NOW, lambda *a: None)
+    tree = log.parent / log.name.removesuffix(".log")
+    split = []
+    monkeypatch.setattr(tool, "split_rollup", lambda *a, **k: split.append(k))
+    monkeypatch.setattr(tool, "superseded", lambda *a: [])
+
+    def fake_land(argv, cwd, stdout, stderr, **kw):
+        stdout.write(("[land] STOP: NEW failure\n" if verdict else "") + "[remote-pytest] serial: browser job\n")
+        return 1
+    tool.supervise(tree, snap, [], run=fake_land)
+    # 11-19: without a verdict the members still go back alone (empty reason), never bisected on a progress line
+    assert len(split) == 1 and ("NEW failure" in split[0]["reason"]) is verdict
+    assert (tree.parent / (tree.name + ".stopped")).exists()
+
+
+def _fifo_queue(monkeypatch, tmp_path, free):
+    """One shared queue dir; full() says room only while `free` has a slot, and reserve() takes it under its lock."""
+    q, real_sleep = tool._queue(), time.sleep
+    monkeypatch.setattr(q, "full", lambda qdir, lane="": None if free and free.pop() else "landing queue full (12/12)")
+    monkeypatch.setattr(q, "queue_dir", lambda tree: tmp_path / "q")
+    monkeypatch.setattr(q, "lane_of", lambda tree, ref="HEAD": "")
+    monkeypatch.setattr(time, "sleep", lambda s: real_sleep(0.01))
+    monkeypatch.setattr(tool._room(), "taken", {})  # the reservations moved to land_room
+    return q
+
+
+def test_the_freed_slot_is_reserved_for_the_oldest_waiter_not_a_newcomer(tmp_path, monkeypatch):
+    import threading
+    free, got = [], {}
+    _fifo_queue(monkeypatch, tmp_path, free)
+    for n, when in (("old", "1000"), ("mid", "2000")):  # first-request times, written when each was queued
+        (tmp_path / f"{n}.requested").write_text(when)
+    threads = [threading.Thread(target=lambda n=n: got.update({n: tool.wait_for_room(tmp_path / n, time.monotonic() + 1.5)}))
+               for n in ("mid", "old")]
+    for t in threads:
+        t.start()
+    time.sleep(0.3)
+    free.append(1)  # one slot frees up
+    time.sleep(0.2)
+    newcomer = threading.Thread(target=lambda: got.update({"new": tool.wait_for_room(tmp_path / "new", time.monotonic() + 0.5)}))
+    newcomer.start()  # arrives with a fresh request time while the slot is free
+    for t in (*threads, newcomer):
+        t.join()
+    assert got == {"old": True, "mid": False, "new": False}
+    assert (tmp_path / "old.requested").read_text() == "1000"  # the original request time is never reset
+    assert list((tmp_path / "q").glob("*.reserve")) and str(tmp_path / "old") in tool._room().taken
+    assert str(tmp_path / "mid") not in tool._room().taken and str(tmp_path / "new") not in tool._room().taken
+
+
+def test_a_full_ordinary_lane_does_not_hold_the_open_tooling_lane(tmp_path, monkeypatch):
+    queue = _fifo_queue(monkeypatch, tmp_path, [])
+    room = tool._room()
+    monkeypatch.setattr(queue, "lane_of", lambda tree: "" if tree.name == "ordinary" else "tooling")
+    monkeypatch.setattr(queue, "full", lambda qdir, lane="": "landing queue full" if not lane else None)
+    ordinary = tmp_path / "ordinary"
+    tooling = tmp_path / "tooling"
+    later = tmp_path / "tooling-later"
+    old_wait = ordinary.with_suffix(".roomwait")
+    old_tool_wait = tooling.with_suffix(".roomwait")
+    old_wait.write_text("1000", encoding="utf-8")
+    old_tool_wait.write_text("2000", encoding="utf-8")
+
+    assert not room.reserve_now(later, queue, later.with_suffix(".roomwait"), "3000")
+    assert room.reserve_now(tooling, queue, old_tool_wait, "2000")
+    assert old_wait.exists()
+    assert not old_tool_wait.exists()
+
+
+def test_land_py_starts_only_with_a_reservation_and_a_full_queue_never_launches_it(repo, monkeypatch):
+    main, dev = repo
+    q = tool._queue()
+    monkeypatch.setattr(tool, "ROOM_WAIT_S", 0.3)
+    snap, log = tool.start(dev, [], NOW, lambda *a: None)
+    tree = log.parent / log.name.removesuffix(".log")
+    real_sleep, state = time.sleep, {"full": True}
+    monkeypatch.setattr(time, "sleep", lambda s: real_sleep(0.01))
+    monkeypatch.setattr(q, "full", lambda qdir, lane="": "landing queue full (12/12)" if state["full"] else None)
+    runs = []
+
+    def never(*a, **kw):
+        runs.append(1)  # a child here would raise "queue full" (the 792 STOPs)
+        return 1
+    assert tool.supervise(tree, snap, [], run=never) == 1
+    assert not runs and (tree.parent / (tree.name + ".stopped")).exists()
+    assert "land.py was not started" in log.read_text(encoding="utf-8")
+    state["full"] = False
+    (tree.parent / (tree.name + ".stopped")).unlink()
+    seen = []
+
+    def lands(argv, cwd, stdout, stderr, **kw):
+        marker = Path(os.environ[q.RESERVED_ENV])
+        seen.append(marker.is_file())  # handed to the child; its enter() consumes it
+        _git(main, "merge", "-q", "--ff-only", snap)
+        return 0
+    assert tool.supervise(tree, snap, [], run=lands) == 0
+    assert seen == [True] and q.RESERVED_ENV not in os.environ
+    assert not list(q.queue_dir(dev).glob("*.reserve"))  # the supervisor drops what the child did not take

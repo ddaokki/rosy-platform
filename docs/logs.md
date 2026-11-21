@@ -14553,6 +14553,18 @@ osy-d395-s1d\`.
 - gate 변화: 없음. 다음 재부팅 뒤 값 유지는 아직 확인 전이다.
 - CE: 미해결 — 멈춘 원인은 가설로 남고 기록은 작업 기록에 있다.
 
+## 2026-11-07 · uncommitted · docs(common-services): Monitoring·Media 책임과 권한 사본 검사
+
+- 변경: 앱 책임 문서에 Monitoring·Media 행과 Android·foundation 공유 기반을 더했다. 카탈로그에 `middleware/media`와 서비스별 인증 차이를 적었다. Kotlin 권한 사본과 Fleet 역할 묶음이 foundation 목록과 어긋나면 `test_common_services.py`가 실패한다.
+- 증거: 원격 시험과 변이 확인은 착지 기록을 따른다.
+- gate 변화: 없음. CE: 해당 없음 — 문서 정정과 검사 추가다.
+
+## 2026-11-07 · uncommitted · docs(adr): D-990 Monitoring Account 로그인
+
+- 변경: D-990과 Log 행을 더하고 Account 프로토콜의 site capability, Monitoring API, 카탈로그의 인증 설명을 고쳤다.
+- 증거: `rosy_harness.py lint`. 원격 결과는 착지 기록을 따른다.
+- gate 변화: 없음. CE: 해당 없음 — 결정 기록이다.
+
 ## 2026-11-07 · uncommitted · docs(solutions): Pinky LiDAR 0°는 뒤쪽, odom은 이동 증거가 아니다
 
 - 변경: 현장 주행 스크립트 교훈에 11-07 갱신 절을 더했다. LiDAR 방향은 공용 몸체 모델 `PINKY_PRO`(URDF 값 180°)로 읽고, 진행은 odom이 아니라 LiDAR 변화로 확인한다.
@@ -14584,6 +14596,31 @@ osy-d395-s1d\`.
 - 변경: 바로 앞 항목에서 `test_learning_workflow_pipeline_browser.py`에 넣은 `ROSY_RUN_PINNED_LEARNING=1` 조건을 뺐다. 시험은 main과 같다.
 - 증거: 착지 브라우저 묶음은 그 값을 주지 않아 시험이 늘 건너뛰어졌고, `land_browser.vacuous`가 건너뜀 1건으로 FULL을 멈췄다(219 passed, 1 skipped). 다른 고정 학습 시험은 브라우저 묶음 밖이라 같은 조건이 맞지 않았다.
 - gate 변화: 없음. 고정 학습 환경이 없는 시험 PC에 이 시험이 배정되면 여전히 실패한다(남은 문제). CE: 해당 없음 — 앞 수정의 되돌림.
+
+## 2026-11-08 · uncommitted · D-998 전환 전 알림 전달 계약
+- 변경: 독립 원장·기계 범위·owner 확인·유한 예산·UNKNOWN을 결정하고 API v1.377·schema·카탈로그·manifest·wheel·CI 등록을 함께 갱신했다.
+- 증거: 신규 전달 fake와 Fleet 알림 회귀는 커밋 SHA 원격 시험으로 확인한다. D-997 정본은 디스패처의 docs/r-n100-host 브랜치에 있다.
+- gate 변화: 없음. 배포·두 생산자 실제 HTTP 연결·발송 owner 교체·실제 채널 수용은 미실시다.
+- CE: 해당 없음 — 설계·검증 범위와 미수용 관문을 D-998에 기록했다.
+
+## 2026-11-08 · uncommitted · D-998 API 변경 이력 누락 수정
+- 변경: API v1.377 상세 설명·live 버전에 대응하는 변경 이력 표 행을 추가했다.
+- 증거: c1984461a8 원격 Foundation·프로토콜 회귀 1501 passed/1 NEW failed로 누락을 확인했다. test_changelog_has_a_row_for_the_live_version이 헤더와 표를 대조한다. 수정 커밋으로 같은 세 대상을 다시 원격 검증한다.
+- gate 변화: 없음. 문서 계약 정합성 수정이며 발송 owner 전환·현장 수용 근거가 아니다.
+- CE: 해당 없음 — 원인과 재발 방지가 기존 version alignment 시험에 명시돼 있다.
+
+## 2026-11-08 · uncommitted · D-998 독립 검토 반영
+- 변경: 대기 용량과 종결 이력 보관을 분리하고 채널 간격은 owner 호출 전에 다음 가능 시각으로 미룬다. 관측 시각 오차는5초 상수로 제한한다. foundation0.0.3과 소비 하한·CI pin을 정합하게 올린다.
+- 증거: 이전 head0f0bf42bbd의 프로토콜 회귀1502 passed/NEW0. 변경 범위와 프로토콜 회귀는 새 커밋에서 원격 재시험한다. api_reserve list의 v1.377 예약 사유는 D-997 independent notification delivery다.
+- gate 변화: 없음. 발송 owner 전환·배포·채널 수용은 수행하지 않는다.
+- CE: 해당 없음 — 지적·정책·검증은 D-998과 회귀 시험에 남는다.
+
+## 2026-11-08 · uncommitted · docs(common): D-997 기계 처리 추출 조사
+
+- 변경: 공통 서비스 카탈로그에 감사·백업·업데이트·설정의 실제 구현과 추출 여부를 기록했다. 같은 비밀 필드 이름 판별만 추출하고 서로 다른 기록·복원·활성화 계약은 유지했다.
+- 증거: source 조사와 소비자 회귀 시험에 결속한다. 원격 결과는 디스패처 인계에 남긴다.
+- gate 변화: 없음. 중앙 서비스·DB·HTTP 계약·배포는 추가하지 않았다.
+- CE: 해당 없음 — 재사용 범위와 보류 근거가 카탈로그에 있다.
 
 ## 2026-11-08 · uncommitted · docs(control): N100 목표 호스트와 R·owner 책임을 구분한다
 
@@ -14647,6 +14684,20 @@ osy-d395-s1d\`.
 - 증거: b8xy canary 트레이스백(2026-11-08 13:19Z), 수정 커밋 `3ed5a498c6`와 회귀 시험.
 - gate 변화: 없음.
 - CE: 새 교훈 기록 — 실물 기동에서만 드러난 실패라 기록.
+
+## 2026-11-08 · uncommitted · docs(reference): 카탈로그 기능별 행을 실제 owner 소스와 연결한다
+
+- 변경: 공통 서비스 카탈로그의 D-997 기능별 표에 `현재 소스` 열을 넣고 7개 기능 행을 실제 경로(Account, Account 연동 등록부·Fleet 장치 등록·공통 조회 client, `core_common` 설정·설정 transaction, Fleet `incidents/notifications.py`, Account 감사, `deploy/site/site_db.py`, site/Pinky/OMX 업데이트 도구)에 묶었다. 알림 행의 "현재 미구현"을 바로잡아 현재 발송 owner는 Fleet이고 `operations/notifications`만 `(목표, 미생성)`임을 분명히 했다.
+- 증거: 각 경로의 실제 존재와 owner를 소스·AGENTS에서 확인했고 `test/architecture/test_common_services.py`가 7개 행의 경로 존재·목표 표시를 검사한다. 변이(빠진 경로·목표 표시 제거)로 시험이 실패하는 것을 원격으로 확인했다.
+- gate 변화: 없음. 코드 추출·알림 서비스 신설·배포·실물 시험은 이 변경의 범위가 아니다.
+- CE: 해당 없음 — 문서와 구조 시험에 근거가 남는다.
+
+## 2026-11-08 · uncommitted · docs(reference): 검토 반영 — 백업 owner 경로와 알림 현재 owner 검사
+
+- 변경: 백업·복원 행에 Account 백업 owner(`deploy/site/compose.account-backup.yaml`)를 넣고 `site_db.py`를 공용 스크립트(기본은 Fleet data volume, account 백업도 같은 스크립트를 자기 DB로 실행)로 정확히 적었다. 현재 소스 열이 기능별 대표 경로만 적는다는 것을 문단에 명시했고, 시험이 알림 행의 현재 owner(Fleet `incidents/notifications.py`)를 검사한다.
+- 증거: `Dockerfile.account`·`Dockerfile.fleet`이 같은 `deploy/site/site_db.py`를 싣고 account-backup·account-backup-check 서비스가 이를 account DB로 실행한다. 변이(알림 행에서 현재 owner 경로 제거)로 새 검사가 실패하는 것을 원격으로 확인했다.
+- gate 변화: 없음. 백업·전환 구현은 바꾸지 않았다.
+- CE: 해당 없음 — 문서와 구조 시험에 근거가 남는다.
 
 ## 2026-11-08 · uncommitted · fix(remote): 현장 PC가 고정 학습 환경이 필요한 시험을 받지 않는다
 
@@ -14728,14 +14779,172 @@ osy-d395-s1d\`.
 - 증거: ADR D-1010 본문.
 - gate 변화: 없음(SOURCE만).
 
-## 2026-11-16 · uncommitted · docs: D-1011 공급암 S·적재 셀 컨베이어 끝 인계 관측 ADR (Proposed)
-- 변경: ADR D-1011과 ADR Log 행. 공급암 S 판정기를 관측 생산자로, 컨베이어 끝을 D-797 §4 인계 장벽 자리로 두고, 셀 grasp 단계 성공을 Fleet 이벤트로 남겨 그 뒤에만 다음 하역을 하자는 제안.
-- 이유: 셀 완료를 바깥에 알리는 경로가 없고(Fleet이 단계 요약을 버림, 목표 증거는 sim_model_pose뿐), 판정 결과를 Fleet이 받는 계약도 없다(사용자 2026-11-16 「판정기도 Rosy에 붙여야」「Rosy 쪽 완료 신호를 받으면 옮긴다」).
-- 증거: ADR D-1011 본문(origin/main 83cc2292af 코드 줄 근거)과 ADR Log 행.
-- gate 변화: 없음(문서만, 구현 없음).
+## 2026-11-10 · uncommitted · docs(solutions): OMX 실물 팔 지터링 및 청크 정지 원인·해결 교훈 기록
+- 변경: `docs/solutions/runtime-errors/omx-real-arm-jitter-tick-quantization-and-chunk-stops-2026-11-10.md` 추가.
+- 증거: `trace-arm_b-20261110-200027.jsonl` 및 `session.jsonl` 실측치와 원격 pytest 회귀 시험.
+- gate 변화: 없음.
+- CE: 새 교훈 기록.
 
-## 2026-11-16 · uncommitted · docs: D-1011 독립 검토 반영 — 인계 근거 두 가지, §4 확장 명시, 승인 담당
-- 변경: ADR D-1011 Decision 2(D-797 §4의 관측 자리·생산자를 컨베이어 끝·공급암 S 판정기로 넓힘을 명시), 3(grasp 이벤트와 컨베이어 끝 빈 관측 둘 다 필요, D-328 §2·§4), 4(실물 영수증 전에는 장벽을 자동으로 열지 않고 사람 입회, 근거는 goals_enabled False·D-977 Decision 4), 5(코드 위치는 D-427·D-429), Status·Log 행의 승인 담당(관제 fleet·OMX). D-998 「대체」 단정을 빼고 거절한 대안을 본문에 적음.
-- 이유: 2026-11-16 독립 검토(읽기 전용 별도 에이전트, base 83cc2292af · head 416d1b1223)의 수정 필요 5건.
-- 증거: ADR D-1011 본문과 ADR Log 행.
-- gate 변화: 없음(문서만).
+## 2026-11-10 · uncommitted · refactor: 팔 셀 식별자 CELL-A/cell-a → ARM-CELL/arm-cell (D-1011)
+- 변경: 입력(위임 target·peers key·service principal·정지 ingress·`/units/{unit_id}`)에 구 id `CELL-A`를 별칭으로 받고 출력·저장은 새 id로. `ControlUnitStore` identity 충돌 전 멱등 원장 마이그레이션(`fleet_control_unit_identifier_events` 감사 행). 시험 기대값 교체와 신규 `test_control_unit_identifier_rename.py`. 관제 단위 배포 문서·헤더 주석 갱신, dry-run 호스트 스크립트 `tools/ops/rename_arm_cell_runtime.sh`(이 브랜치에서 실행 안 함). 재고와 결정 근거는 `docs/plans/2026-11-10-arm-cell-identifier.md`.
+- 증거: 원격 시험 로그는 착지 시점의 실행 기록을 따른다(이 행 작성 시점 미실행).
+- gate 변화: 없음.
+- 결정: D-1011 Accepted.
+
+## 2026-11-10 · uncommitted · fix: 독립 검토 11건 — 관제 단위 개명의 접두사·스크립트·감사·정규화 보강 (D-1011)
+- 변경: stop·information 경로가 service principal의 `control-unit:` 접두사를 먼저 확인(꼬리만 같은 위조 거절, 시험 추가). 정지 snapshot/reconcile 경로가 origin 경로 매개변수를 정규화(CELL-A 조회가 이행된 ARM-CELL 행에 닿음, 시험 추가). `ControlUnitStore`는 실제로 행을 고쳤을 때만 감사 행을 씀(새 DB 무기록, 시험 추가). 호스트 스크립트 `rename_arm_cell_runtime.sh` 재작성: OPERATOR_HOME(/home/robttt 기본) 기반 세션 lock(`flock -n`, 없으면 거부)·작업 lock·motor-health(`rosy.motor-health.v1`, 안전 상태만) 검사, 스택 선행 down 후 백업·볼륨 복사·모든 파일 sha256 대조, 디렉터리 이동+symlink(ln -sfn 중첩 제거), compose 키(cell_a_data/cell_a_backend)·경로 재작성과 fleet 볼륨 mount 확인, healthcheck 없으면 건강 아님, 실패 시 구 스택 자동 롤백, rm -r 제거. ADR·계획·배포 문서에 peer 이름(`peer-cell-a`)·token 파일 개명이 나중 단계임을 명시.
+- 증거: 원격 시험 로그는 착지 시점의 실행 기록을 따른다.
+- gate 변화: 없음.
+
+## 2026-11-11 · uncommitted · docs(adr,solutions): D-1015 6항 실시간 프로토콜·비전·기구학 최적화 및 실물 데몬 경로 드리프트 CE 교훈 반영
+- 변경: `docs/adr/D-1015-omx-imitation-speed-parity-temporal-ensembling-and-kinodynamic-streaming.md`에 6항(실시간 카메라·통신 프로토콜 `HTTP/1.1` Keep-Alive·`ETag` `304`·MJPEG·15FPS·10Hz 상태 보고·5ms FIFO 폴링 및 비전 ROI 슬라이싱·3x3 기구학 언롤링·다이제스트 캐시)을 추가하고, `docs/solutions/runtime-errors/omx-real-arm-jitter-tick-quantization-and-chunk-stops-2026-11-10.md`에 `robttt@100.82.51.8` 라이브 데몬 경로 드리프트(`omx-camera-readiness.env`의 구 스냅샷 참조, `rosy-omx-camera@.service` `--max-fps` 기본값 불일치, 상위 디렉터리 `.py` 섀도잉) 원인과 해결을 기록했다.
+- 증거: `robttt@100.82.51.8` 라이브 포트 `8767` `HTTP/1.1` Keep-Alive + `ETag` `304`(`0.30~0.37ms`) 실측 및 원격 pytest 검증.
+- gate 변화: 없음.
+- CE: 기존 교훈 갱신 — `docs/solutions/runtime-errors/omx-real-arm-jitter-tick-quantization-and-chunk-stops-2026-11-10.md`.
+
+## 2026-11-11 · uncommitted · fix(sim): 편대 SIM이 팔로워 자취 관점·리더 스트림 도약을 기록한다 (D-1002 run 8 미진단)
+- 변경: `tools/sim/formation_lane.py` — 무장 직후 리더의 `/ws/swarm/pose`(릴레이가 전달하는 바로 그 스트림)를 구독하고 매 0.5 s 팔로워의 `/api/v1/swarm/state`(trail leader_s·progress·hold_reason·stream_age)를 `swarm.jsonl`에 남긴다. 순수 함수 `analyze_swarm`이 같은 물리적 간격을 팔로워 관점과 Gazebo 참값으로 각각 잰 `frame_disagree`와 리더 표본의 도약 초과(`reference_stream` 교량 한계 0.3 m 기준)를 result.json의 `swarm` 항에 더한다. 다음 SIM 실행이 run 8의 열린 질문(어느 프레임이 거짓말했나)에 답한다. 시험 `test/test_formation_lane_sim.py` 3건.
+- 증거: 호스트 직접 호출로 새 시험 3건 통과(프레임 일치 0, 0.5 m 허위 관점 검출, 0.4 m 리더 도약 검출). 원격 시험 결과는 다음 커밋에 기록한다.
+- gate 변화: 없음. SIM은 LOCAL 근거다(D-91).
+
+## 2026-11-11 · 86cb36c738 · docs(sim): 편대 SIM 계측 변경 검증
+- 변경: 없음 — 앞 항목의 원격 시험 결과만 기록한다.
+- 증거: 원격 rosy 호스트(커밋 86cb36c738)에서 `test/test_formation_lane_sim.py`·`test/test_fleet_trips.py`·`test/test_route_drive.py` 16 passed, 0 failed, exit 0. `test/known_failures.py` 비교 0 new. `rosy_harness.py lint` 0 errors.
+- gate 변화: 없음.
+
+## 2026-11-11 · uncommitted · fix(test): 착지 관문 두 건 — swarm 단위 small 표시 제거, OMX 프로파일 해시 시험 캐시 분리
+- 변경: `test/architecture/size_units.txt`에서 `drive/behaviors/swarm`의 `small` 표시를 뗀다(D-766 3: 단위가 1000줄 바닥에 닿았고 표시 제거가 규칙이 정한 길이다. D-559 복귀 주석 포함 1020줄). `test/test_omx_session_caps_layers.py`의 프로파일 동일성 시험이 같은 경로를 즉시 다시 써 `cell_robot_profile.load`의 (경로, mtime_ns, 크기) 캐시에 첫 해시가 걸리는 것을, 서로 다른 파일 이름으로 갈라 고친다(2026-11-11 착지에서 묶음·단독 모두 실패, main에서는 우연히 통과).
+- 증거: 원격 시험 결과는 다음 커밋에 기록한다.
+- gate 변화: 없음.
+
+## 2026-11-11 · 477da4687d · docs(test): 착지 관문 수정 검증
+- 변경: 없음 — 앞 항목의 원격 시험 결과만 기록한다.
+- 증거: 원격 ai 호스트(커밋 477da4687d)에서 `test/test_omx_session_caps_layers.py`·`test/architecture/test_module_structure.py` 58 passed, 0 failed, exit 0. `test/known_failures.py` 비교 0 new. `rosy_harness.py lint` 0 errors.
+- gate 변화: 없음.
+
+## 2026-11-11 · uncommitted · docs(solutions): OMX 프로파일 해시 시험의 mtime 캐시 충돌 교훈 기록
+- 변경: `docs/solutions/test-failures/same-path-rewrite-hits-cell-robot-profile-mtime-cache-2026-11-11.md` 신규 — 착지 관문이 브랜치 탓으로 분류했던 NEW 실패의 실제 원인(`cell_robot_profile.load`의 (경로, mtime, 크기) 캐시가 같은 길이의 즉시 재작성과 충돌)과 재발 방지를 남긴다.
+- 증거: 착지 로그 alone-pre-pre-28-2.txt 실패·main 통과, 수정 후 원격 58 passed(커밋 477da4687d 기록 항 참조).
+- gate 변화: 없음.
+
+## 2026-11-11 · uncommitted · fix(test): 고정 RAUC 패키지 다운로드에 미러 폴백 — 아카이브 장애가 FULL 등급 전체를 쓰러뜨렸다
+- 변경: `test/os_rauc_fakes.py`의 `download_package`가 고정 URL 실패(시도 3회) 후 같은 pool 경로의 kernel.org 우분투 미러를 재시도한다. 크기·sha256 핀이 원본 무결성을 보장하므로 응답한 출처가 어느 쪽이든 그대로 검증된다.
+- 증거: 게시용 무캐시 FULL(prepare-99120b86f6)에서 24개 id가 `Pinned RAUC package unavailable`로 실패하고 전부 main에서도 실패(MAIN-RED). 시험 PC 양쪽에서 `archive.ubuntu.com`·`kr.archive.ubuntu.com` curl 000(github 200), `mirrors.edge.kernel.org`는 200. 모델 PC에서 미러 파일 sha256 `78770edf…fad7`·160646 바이트로 핀과 일치 확인.
+- gate 변화: 없음. 네트워크 장애가 코드 회귀로 보이는 MAIN-RED를 만드는 경로를 끊는 수선이다.
+
+## 2026-11-11 · uncommitted · fix(test): RAUC 폴백이 기존 진단 계약을 지키게 — URL당 3회·진단에 URL 없음·폴백 신규 시험
+- 변경: 앞 항목의 첫 폴백 구현이 `test_os_rauc_tool.py` 6건을 깨뜨렸다(시도 3→2, 진단문에 URL 노출 — 핀 쿼리의 비밀 누출 계약 위반). `os_rauc_fakes.py`를 고쳤다: URL당 시도는 3회 그대로, 진단은 종래의 `attempt N: <관측>` 양식(URL 미포함), 폴백 후보는 `/ubuntu/` 핀에만 붙는다. `test_os_rauc_tool.py`에 폴백 복구를 고정하는 신규 시험 1건(아카이브 3회 실패 → kernel 미러 성공, 경고에 `attempt 3: URLError`)을 추가했다.
+- 증거: 호스트 직접 호출로 세 계약 확인(평범 핀 3회 재시도·복구 경고, 항상 실패 시 시도 1-3 진단·URL 무누출, 아카이브 3회 후 미러 복구). 원격 시험 결과는 다음 커밋에 기록한다.
+- gate 변화: 없음.
+
+## 2026-11-11 · 98e73632b6 · docs(test): RAUC 폴백 계약 수정 검증
+- 변경: 없음 — 앞 항목의 원격 시험 결과만 기록한다.
+- 증거: 원격 ai 호스트(커밋 98e73632b6)에서 `test_os_rauc_tool.py`·`test_os_rauc_service.py`·`test_prepare_os_release.py` 50 passed, 0 failed, exit 0. 아카이브가 그 시각에도 접속 불능이어서 픽스처가 kernel 미러 폴백으로 실제 패키지를 받았다(종단 검증). `test/known_failures.py` 비교 0 new.
+- gate 변화: 없음.
+
+## 2026-11-11 · uncommitted · docs(solutions): 고정 단일 소스 시험 다운로드가 MAIN-RED로 위장하는 교훈 기록
+- 변경: `docs/solutions/test-failures/pinned-single-source-test-download-reads-as-main-red-2026-11-11.md` 신규 — 외부 아카이브 장애가 코드 회귀와 같은 모양의 MAIN-RED로 나타난 사건(증상·원인·계약 보존 해결·종단 검증·재발 방지)을 남긴다.
+- 증거: 게시 FULL prepare-99120b86f6의 MAIN-RED 24개 id와 접속 행렬(github 200·아카이브 000·kernel 미러 200), 수정 후 원격 50 passed(미러 폴백 종단) — 앞 항목들에 기록됨.
+- gate 변화: 없음.
+
+## 2026-11-11 · uncommitted · docs: 게시 검증 체크포인트 — 2026-11-11 착지분 무캐시 FULL 근거 확보
+- 변경: 없음(체크포인트 커밋). 2026-11-11 착지분(편대 자취 복귀 D-559, peer 앵커 D-1017, 편대 SIM 계측 D-1002 외)의 게시용 무캐시 FULL 기록을 이 커밋 위에 만든다.
+- 증거: `python tools/land.py --tests full --no-cache` 실행 기록으로 남는다.
+- gate 변화: 없음.
+
+
+## 2026-11-13 · uncommitted · docs(solutions): 학습 센터 자리 업그레이드 교훈을 역사 기록으로 표시
+- 변경: `docs/solutions/deployment/learning-center-upgrade-needs-the-identical-unit-first-2026-10-23.md`의 `applies_when`을 고쳐 후보 `rosy-learning-center.service`가 2026-10-31 퇴역했고 자리 업그레이드 절차는 역사 기록임을 밝혔다. `install_review_release.py` 절은 살아있는 보호 센터(8768 `rosy-edge-review`)에 그대로 적용된다고 못박았다.
+- 증거: 원격 pytest `test/test_update_ops.py` 예정.
+- gate 변화: 없음.
+
+## 2026-11-14 · uncommitted · CORE 상태 표시등 API 계약
+- 변경: API 참조 v1.394에 상태 표시등 GET/PUT·거절·영속 인계·이벤트를 추가했다.
+- 증거: CORE 원격 시험과 프로토콜 정합 검증은 브랜치 결과에 기록한다.
+- gate 변화: 없음.
+
+## 2026-11-14 · uncommitted · fix(tools): main_red가 alone 계열 NEW id를 파일 단위로 main에서 다시 돌림
+- 변경: `tools/land_checks.py` `main_red`가 `tools/collect_alone.py::test_runs_alone[<file>]`·`test_collects_alone[<file>]` id를 node id로 넘기지 않고 `ROSY_ALONE_FILES=<file>`·`ROSY_COLLECT_PATHS=<file>`로 따로 돌린다(`land_mainred.alone_invocation`). 일반 id는 그대로 한 번에 돌리고 결과는 모두 `known_failures`로 분류해 `land_mainred.red`에 기록한다. 착지를 통과시키지 않는 계약은 그대로.
+- 증거: `test/test_land_checks_mainred.py` 새 시험(원격). 사례 land-fix-main-size-split-20261113052820: alone 계열 NEW만 남아 멈췄고 main에서 같은 파일을 직접 돌려도 12건 같게 실패(main-red였음).
+- gate 변화: 없음.
+
+## 2026-11-14 · uncommitted · fix(tools): 임시 ref 삭제 실패가 원격 시험 실행을 죽이지 않음
+- 변경: `tools/remote/remote_pytest.py` `ship()`의 `finally`가 `refs/remote-pytest/<name>` 삭제 실패를 무시한다. 교훈 `docs/solutions/workflow-issues/landing-stopped-or-stalled-without-a-test-verdict-2026-11-14.md`에 추가 절.
+- 증거: `test/test_remote_pytest.py::test_a_failed_temp_ref_delete_does_not_fail_the_ship`(원격, 수정 전 실패 확인). 사례 land-chore-publish-full-20261114-1230-20261114042845: 삭제 exit 1 traceback으로 정지, 시험 판정 없음. 삭제가 실패한 원인은 미확인.
+- gate 변화: 없음.
+
+## 2026-11-14 · uncommitted · API 참조 v1.401 재위치화 경로
+- 변경: 운영자 재위치화 누름·상태 뷰·후보 확인 세 경로와 무인 바퀴 운동 금지를 API 참조 v1.401로 기록했다.
+- 증거: 원격 pytest(시험 PC) — 보고서 참고.
+- gate 변화: 없음.
+
+## 2026-11-14 · uncommitted · fleet: D-1022 기체 SLAM 지도–현장 지도 결속
+- 변경: CORE `StateSnapshot.map_grid_id`(읽은 격자 해시), Fleet `robot_map_bindings`(승인·철회·이력, 격자·현장 지도 버전에 묶임), `/api/fleet/robots/{id}/map-binding`(읽기·승인·철회·벽에서 마커 없는 제안, SLAM 자세의 현장 좌표와 카메라 자세 차이), `fleet.trip.map_binding_required`(기본 꺼짐; 켜면 free 목표는 결속으로만, 없으면 `map_frame` 정지). API v1.393, ADR D-1022.
+- 증거: 원격 `test_map_binding_fit`·`_store`·`_routes`·`test_site_map_frame_safety`·`test_trip_runner`·`test_trip_robot_frame_goal`·`test_initial_pose`·`test_protocol_version_alignment` 통과. 실물 미수행(기체 선 연결).
+- gate 변화: 없음.
+
+## 2026-11-14 · uncommitted · D-1029 저전력 충전 복귀
+- 변경: ADR D-1029, ADR Log 행, API v1.399(trip lease `purpose`), 충전 복귀 이동 설정 설명.
+- 증거: 위 CORE·Fleet 원격 시험.
+- gate 변화: SOURCE.
+
+## 2026-11-18 · uncommitted · D-1036 부록: 게시 브라우저 증거는 바뀐 범위만
+- 변경: `publish_evidence`가 origin/main...SHA가 닿는 브라우저 묶음만 요구(착지 대응 재사용, 실패 시 전부), 기록 나열 불요·조상 reach 규칙 동일, `publish_main.py --fill-browsers [--apply]`, 후보별 브라우저 증거 수 출력. ADR D-1036 부록(사용자 결정).
+- 증거: 원격 `test_publish_evidence`·`test_publish_main` 외 관련 시험.
+- gate 변화: 없음.
+
+## 2026-11-20 · uncommitted · D-1055 PR + Merge Queue 유일 병합 경로
+- 변경: ADR D-1055(Accepted, 2026-11-20 사용자 승인), ADR Log 행. land.py 착지 은퇴 기준, 두 레인 전환, D-868 개정, 실험실 증거 규칙. 문서만.
+- 증거: 원격 `test_harness_contracts` 결과는 커밋 뒤 기록.
+- gate 변화: 없음.
+
+## 2026-11-20 · uncommitted · 교훈: 병합 경로 전환은 실제 브랜치로 끝까지 돌린 뒤 연다
+- 변경: `docs/solutions/workflow-issues/pr-path-cutover-needs-a-real-end-to-end-run-2026-11-20.md`. D-1055 개방 직후 pr_land 막힘 4가지(증거 생산자 없음, publishOnly 훅, 훅 파일 불일치, 가짜 backlog)와 동결 중 큐 투입·merge_group flake. 문서만.
+- 증거: PR #260 생성→병합 13분, 이전 경로 p50 1.9시간 + 게시 PR 82분.
+- gate 변화: 없음.
+
+## 2026-11-20 · uncommitted · docs: 보정 체계·영상 기록 공개 문서(한·영)와 README 소개 갱신
+- 변경: `docs/reference/calibration-system.md`·`.en.md`, `docs/reference/video-records-learning.md`·`.en.md`, `docs/reference/video-records-demo.md`·`.en.md` 신규(Confluence 게시용 원본의 GitHub 문법 변환, 언어 전환 링크, 그림은 `docs/assets/calibration/` 17종·`docs/assets/video-records/` 6종). README.md 소개 문단을 Pinky Pro + OMX 팔 셀(S·A·B) 팔레타이징·보정 체계·모방학습 데이터·시연 범위로 갱신, 배지 아래 영어판 링크, 문서 지도에 보정 체계·영상 기록 행 추가. README.en.md 신규(소개·시작하기·한눈에 보기·문서 지도·핵심 계약).
+- 증거: 그림 23종 전수 Read 판정(제외 0, 비밀·사람 미검출), `grep -n -i -E "ts\.net|\.local\b|[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|atlassian|notion\.so|@|token"` 걸림 7행 전부 처리 가능(procudure 단어·허용된 HF 리비전 고정), 루트 pytest 아래 기록.
+- gate 변화: 없음.
+- 결정: 없음.
+- 교훈: 없음.
+
+## 2026-11-20 · uncommitted · docs: CORE events 실행기 확인 기록(D-953 후속 3)
+- 변경: `docs/validation/core-events-executor-2026-11-20/result.md`(y8xs 정지 상태 확인 1·4·5·6, Gazebo 확인 2·3과 Nav2 목표·취소), 교훈 `docs/solutions/deployment/core-restart-leaves-navigation-stopped-2026-11-20.md`.
+- 증거: CORE CPU threaded 76.8% → events 25.4%(navigation 켬). 부하 아래에서도 `cmd_vel` p99는 events 쪽이 같거나 낮았다. 45분 동안 RSS가 평탄했다.
+- gate 변화: 없음. `ROSY_CORE_EXECUTOR` 기본값은 threaded 그대로이고, 주행 시험은 사람이 있을 때로 남겼다.
+
+## 2026-11-21 · uncommitted · D-1059 Merge Queue 재시험 선별(기본 꺼짐)
+- 변경: ADR D-1059, ADR Log 행, `tools/harness/affected_queue.py`(시험한 커밋과 큐 커밋의 두 트리 비교, 증명 못 하면 전체 선택), `affected_ci.ci_matrix` 호출 한 줄, `test/test_affected_queue.py`.
+- 증거: PR 실행의 병합 커밋을 SHA로 받아 로컬 `git merge-tree` 트리와 6건 일치 확인. media 변경 선택 110경로가 무관한 변경 뒤 40경로(guard)로 줄어드는 것을 선택기로 확인.
+- gate 변화: 없음. `ROSY_QUEUE_TESTED`가 없으면 선택은 그대로다. ci.yml 배선과 변수 켜기는 다음 PR.
+
+## 2026-11-21 · uncommitted · D-1059 ci.yml 배선
+- 변경: `.github/workflows/ci.yml`. 녹색 pull_request 실행의 `ci-result`가 시험한 병합 커밋을 notice로 남긴다. merge_group의 scope가 `ROSY_QUEUE_DELTA=1`일 때 `affected_queue.py`로 그 커밋을 읽는다. `test/test_affected_queue.py`에 배선 시험.
+- 증거: PR 실행의 병합 커밋 6건을 SHA로 받아 로컬 `git merge-tree` 트리와 일치 확인. check-run annotation을 토큰으로 읽을 수 있음을 PR #350에서 확인. scope 작업에서 CI 이미지를 빼는 안(실행당 30~40초)은 접었다. 작업이 다시 PyPI에 의존하게 되어 `test_ci_image.py`가 고정한 "설치는 이미지에" 결정과 어긋난다.
+- gate 변화: 저장소 변수를 켜기 전에는 큐 선택이 그대로다. 필수 검사 이름과 작업 이미지는 그대로다.
+
+## 2026-11-21 · uncommitted · ci(records): 기록 봇이 rosy-records-bot App 토큰으로 PR을 연다
+
+- 변경: refresh-generated-docs.yml이 actions/create-github-app-token(고정 커밋)으로 이 저장소 한정 1시간 토큰을 만들어 PR을 열고 큐에 넣는다. 변수 RECORDS_BOT_CLIENT_ID, 비밀값 RECORDS_BOT_PRIVATE_KEY(2026-11-21 등록). 정적 RECORDS_BOT_TOKEN도 대체로 남김.
+- 증거: test_land_conflict_free_records 4 passed
+- gate 변화: 없음
+- 결정: 없음
+- 교훈: 없음
+
+## 2026-11-21 · uncommitted · records fragments cutover (D-1061)
+
+- 변경: new_record.py api --surface/--slug unnumbered fragments, consolidate numbers them; lint cutover rule, ADR number guard, strict/lenient records checks; adr_reserve fetch+remote ref push; records bot on main push
+- 증거: pytest test/test_records_fragments.py test/test_land_conflict_free_records.py; rosy_harness.py lint
+- gate 변화: 없음
+- 결정: D-1061
+- 교훈: 없음
+
+## 2026-11-21 · uncommitted · ADR 색인 시험이 봇 전 PR/main에서 Log 행 누락을 경고로 처리
+
+- 변경: test_adr_index_lists_every_decision_section: missing ADR Log row is a warning unless ROSY_RECORDS_STRICT=1
+- 증거: D-1061
+- gate 변화: 없음
+- 결정: 없음
+- 교훈: 없음

@@ -8,23 +8,26 @@
 
 ## Purpose
 
-Repo-structure tests: where folders, packages, documents and imports are allowed to live. They read the source tree, `package.xml` files, `harness.yaml` and `surfaces.yaml`; they do not need ROS. Most use exception tables checked by set equality (P5), so a new violation fails and so does a stale entry. Update the table in the same commit that creates or removes the violation.
+Repo-structure tests: where folders, packages, documents and imports are allowed to live. They read the source tree, `package.xml` files, `harness.yaml` and `surfaces.yaml`; they do not need ROS. Most use exception tables checked by set equality (P5), so a new violation fails and so does a stale entry. Update the table in the same commit that creates or removes the violation. Known-list ratchets (lists that only shrink) use `test/ratchet_lists.py`: a new entry fails, a stale one warns.
 
 ## Key Files
 
 | File | Description |
 |------|-------------|
-| `test_capability_owners.py` | Every `platform_parts.yaml` root has one `capability:`; `.github/CODEOWNERS` routes each owned root to that capability's logins and names no root without them |
+| `test_capability_owners.py` | Every `platform_parts.yaml` root has one `capability:`; `.github/CODEOWNERS` routes each owned root to that capability's logins and names no root without them; every root (plus `app_subtrees`) names one `app:`, so each tracked path maps to exactly one app through `affected_repo.app_of` |
+| `test_app_imports.py` | D-1036 addendum 3: an app imports only itself and `core`, `core` no app (static imports, tests included, app `repo` skipped); existing pairs frozen in `known_app_imports.txt` (shrink only; `ALLOWED_EDGES` consumer→library directions are not listed; `--write` regenerates); Ollama direct-HTTP callers ratcheted at 14 |
 | `test_wheel_structure.py` | Wheels (`pyproject.toml` without `package.xml`) carry `COLCON_IGNORE`, `AGENTS.md` and their own tests; `KNOWN_WITHOUT_OWN_TESTS` is checked both ways; every `concern: control` wheel is a `harness.yaml` module |
 | `test_module_structure.py` | D-168/D-427 package standard: declared roots, owner guides, harness modules and functional tests; package dependencies and import direction; D-766 absolute size limits (600/800/10,000) against `size_ratchet.txt` and `size_units.txt`; the counting rule is `tools/harness/size_limits.py`. Every tracked code file under a colcon or ops root must be measured (`SIZE_UNMEASURED` lists exceptions with reasons); fleet holders equal `fleet/_source_layout.py` `SOURCE_ROOTS`. Static holder mapping preserves installed package identities |
 | `size_ratchet.txt` | D-766 4: files and units already over the limit, `<count> <key>`, frozen at the measured count; rows only go down. `safety <count> <key> <YYYY-MM-DD>` rows are the D-766 8 exception. Data: not a FULL trigger |
 | `test_size_tiers.py` | D-949: the ratchet as a refactoring queue. No product row of 1,000 lines or more (`TIER1_IN_FLIGHT` only for a split committed on another branch), and the 800-999 product, over-1,500 test and over-10,000 unit rows equal `TIER2_QUEUE`, `TEST_QUEUE`, `UNIT_QUEUE`; every set only shrinks |
 | `size_units.txt` | D-766: size units, `<path>` or `<path> small` (grandfathered below the 1,000-line floor). Data: not a FULL trigger |
 | `known_duplicates.txt` | D-940 registry of intentional cross-part duplicate groups, one `<path> <path>\|<name>  <갈래 ①-④>  <reason>` row per group (space-separated paths); rows only shrink, and the reason names the bucket (① consume the contract original, ② consolidate in the owner, ③ guarded intentional duplication, ④ same name, different invariant) |
+| `test_fleet_route_guards.py` | 실제 Fleet app의 모든 `/api/fleet` 경로가 의존 트리에 역할 guard를 가진다. 핸들러 안에서 자격을 확인하는 경로는 이유와 함께 `INLINE_AUTH`·`PUBLIC_READS`에 적고 양방향으로 검사한다 |
 | `test_rest_model_mirror.py` | D-940 follow-up: Fleet's hand-declared copies of CORE v1 request bodies stay a declared subset (`fleet ⊆ core`, `KNOWN_DRIFT` checked both ways); field names only — constraints and enums stay with the API reference |
 | `test_target_layout.py` | D-310 source layout: every package has a declared target path, XML package names are unique, moved packages keep their name, product containers hold only declared packages, retired sketch names (`rosy_pinky_pro`, `rosy_decision`, ...) must not appear |
 | `test_folder_package_names.py` | D-339/D-231: a source folder whose name differs from its installed package name must be in `FOLDER_TO_PACKAGE`; no stale entries |
 | `test_folder_layout.py` | D-186 script/document ownership, declared deployment and data layout, no retired paths in current developer docs. Module-local helpers stay with their actual install/consumer owner; workspace tools compose owners |
+| `test_3d_asset_boundary.py` | 2026-11-19 3D asset boundary: meshes only under the five runtime roots, no CAD sources (`.3mf .scad .step ...`), every mesh has a `SOURCE.json` with `"source"`, no `manifold3d`/`cadquery` imports. Rule text: `docs/reference/platform-folder-responsibilities.md` 「3D 자산 경계」 |
 | `test_document_placement.py` | D-226 publication first: sample secret/internal paths (`private/`, `.env`, keys, images, bags, `data/teleop`, `*.sqlite3`, worktrees) must be git-ignored; templates, public keys and public material must stay trackable; no tracked file under an ignore rule; repo root carries only the listed files; dated evidence stays out of modules; module roots carry only `README AGENTS CLAUDE progress logs index`; `progress.md` only in `harness.yaml` modules; every nested `AGENTS.md` names its parent in its first lines. Needs `git` on PATH |
 | `test_layer_boundaries.py` | D-229 by AST import scan: perception imports neither decision, vision nor ROS; decision does not import perception; line_follow reads decisions, not pixels; geometry does not import perception |
 | `test_fleet_ledger_writers.py` | D-750: the modules that write Fleet's core ledger tables (`fleet_tasks`, `fleet_task_history`, `fleet_robot_reservations`, `fleet_action_claims`) by literal SQL equal `KNOWN_WRITERS`; a new writer or a dropped one fails, so a new writer needs a reviewed edit of the list |
@@ -47,6 +50,7 @@ Repo-structure tests: where folders, packages, documents and imports are allowed
   - **Pure moves.** `python tools/harness/split_check.py <base> <head>` prints `AST identical, only imports/paths changed` (exit 0) or what differs: a definition, its order, a non-path string constant, an import to a module outside the moved set, or any changed non-`.py` file. A pure move gets a boundary review only (D-766 3). Compression (joining lines, dropping docstrings) is not a split.
 - Launch coupling is found only through literal package-name calls; dynamic imports need functional coverage. Packages are found under manifest `colcon_roots`: `learning`, `operations`, `middleware`, `contracts`, `integrations`, `shared`.
 - Prove a new guard by mutation: break the guarded thing, see red, restore, see green.
+- A commit that adds a ratchet (a `ratchet_lists` user or an `*only_shrink` test) outside this folder adds it to `tools/harness/affected_tests.py` `GUARD_SET` in the same commit; every file here is already in it. `test/test_harness_contracts.py` checks this.
 
 ### Testing Requirements
 

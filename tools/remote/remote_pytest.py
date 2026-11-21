@@ -55,11 +55,11 @@ import lab_hosts  # noqa: E402
 import memory_history  # noqa: E402
 import remote_job  # noqa: E402
 import remote_test_tools  # noqa: E402
-import host_caps, host_probe  # noqa: E402
+import host_caps, host_probe, placement  # noqa: E402
 from host_probe import DISK_FLOOR_GB, PROBE, current_profile, disk_full, parse_probe  # noqa: E402,F401
 import xdist_plan  # noqa: E402
-from work_queue import (ALONE_ENV, BROWSER_ENV, Gate, Work, cancelled, cost, guard, history,  # noqa: E402,F401
-                        small_only, stranded, upgrade_watch, wanted, workers)
+from work_queue import (ALONE_ENV, BROWSER_ENV, Gate, Work, cancelled, cost, guard, order, history, queue_order,  # noqa: E402,F401
+                        small_first, small_only, stranded, upgrade_watch, wanted, workers)
 
 CANCELLED = remote_job.CANCELLED
 
@@ -89,11 +89,10 @@ NEEDS = {"pytest": (2, 6), "sim": (6, 8)}
 LIGHT_GB = {"pytest": 4}
 HEADROOM: dict[str, dict] = {}  # place(): measured free cores/GB of each placed host, for xdist_plan
 BLOCKED: set[str] = set()  # place(): reachable hosts left out for an alone job, for workers()
-SITE_RESERVE = (2, 4)
+SITE_RESERVE = (1, 2)
 SITE_CPU_QUOTA = "400%"
-# Seconds a placement reservation (~/rosy-jobs/<name>.resv) counts before the job lock replaces it:
-# pytest waits up to 600 s for the repo lock and 3600 s for a venv build; --pick gives the script 10 min.
-RESERVE_S = {"pytest": 4500, "pick": 600}
+# Seconds a placement reservation (~/rosy-jobs/<name>.resv) counts before the job lock replaces it.
+RESERVE_S = {"pytest": 900, "pick": 600}
 PUBLIC = "https://github.com/robotics-team-1213/rosy-platform.git"
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
        "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"]
@@ -203,34 +202,8 @@ def probe(host: str) -> dict | None:
 
 
 def place(cls: str, hosts: list[str], probes: list[dict | None], cores: int = 0) -> tuple[list[str], list[str]]:
-    """(hosts above the cls floor, most headroom first, light ones after, the site PC only when no other fits; notes).
-    ``cores``: an invocation's own ``ROSY_JOB_CORES`` (its lock's reservation) raises the core floor to it."""
-    need_c, need_m = max(NEEDS[cls][0], cores), NEEDS[cls][1]
-    floor_m = LIGHT_GB.get(cls, need_m)
-    ranked, notes = [], []
-    for i, (host, p) in enumerate(zip(hosts, probes)):
-        if p is None:
-            notes.append(f"{host}: unreachable")
-            BLOCKED.discard(host)
-            continue
-        site = host in SITES or p.get("site", False)
-        cores = p["nproc"] - max(p["load1"], p["lock_cores"]) - (SITE_RESERVE[0] if site else 0)
-        mem = min(p["avail_gb"], p["total_gb"] - p["lock_gb"]) - (SITE_RESERVE[1] if site else 0)
-        why = ("marked busy (~/rosy-jobs/busy)" if p["busy"] else "alone job running or waiting"
-               if cls == "pytest" and p.get("pytest_blocked") else f"no {cls} capability" if not p[cls]
-               else f"below disk floor {DISK_FLOOR_GB} GB" if disk_full(p)
-               else f"below {cls} floor {need_c} cores/{floor_m} GB" if cores < need_c or mem < floor_m
-               else f"light (under {need_m} GB): serial, smallest invocations" if mem < need_m else "ok")
-        disk = f", disk {p['disk_free_gb']:.1f} GB free ({p['disk_use']}%)" if "disk_free_gb" in p else ""
-        stale = f"; busy marker {p['busy_ignored']} (ignored)" if p.get("busy_ignored") else ""
-        notes.append(f"{host}: {cores:.1f} cores, {mem:.1f} GB free{disk}{' (site PC)' if site else ''} - {why}{stale}")
-        (BLOCKED.add if why.startswith("alone job") else BLOCKED.discard)(host)
-        if why == "ok" or why.startswith("light"):
-            HEADROOM[host] = {"cores": cores, "mem": mem, "site": site, "light": mem < need_m,
-                              "sim_held": p.get("sim_held", 0), "browser_jobs": p.get("browser_jobs", 0), "caps": p.get("caps", ())}
-            ranked.append((site, mem < need_m, -min(cores / need_c, mem / need_m), i, host))
-    ranked.sort()
-    return [r[-1] for r in ranked if not r[0]] or [r[-1] for r in ranked], notes
+    """Host choice lives in placement.py; this keeps the public name."""
+    return placement.place(sys.modules[__name__], cls, hosts, probes, cores)
 
 
 LOCAL_REFUSED = ("[remote-pytest] {what} is removed (D-584): tests never run on the operator laptop."
@@ -275,17 +248,19 @@ def bundle_base(repo: Path, sha: str) -> str | None:
 
 
 def deps(repo: Path, sha: str, test_tools: str | None = None) -> tuple[str, list[str]]:
-    """(hash of the CI install inputs at sha, the platform wheel dirs ci.yml builds)."""
+    """Return the remote install input hash and the wheel directories declared in CI."""
     remote_test_tools.validate(test_tools)
     ci = git(repo, "show", f"{sha}:{CI}")
     match = re.search(r'--wheel-dir "\$wheelhouse" \\\n\s*(.+)', ci)
     if not match:
         raise SystemExit(f"[remote-pytest] no `pip3 wheel ... --wheel-dir` line in {CI}; update VENV")
     dirs = match.group(1).split()
-    ids = [git(repo, "rev-parse", f"{sha}:{p}") for p in (CI, DEVICE_REQ, CRYPTO_REQ, FLEET_REQ, VISION_REQ, *dirs)]
+    # The CI workflow only supplies wheel directories. Matrix, runner and
+    # reporting changes do not change the remote VENV installer.
+    ids = [git(repo, "rev-parse", f"{sha}:{p}") for p in (DEVICE_REQ, CRYPTO_REQ, FLEET_REQ, VISION_REQ, *dirs)]
     # Lock/swap changes do not change installed packages or need another venv build.
     install = VENV.split("UV=", 1)[1].split('echo "$DEPS"', 1)[0]
-    key = hashlib.sha256("\n".join([install, *ids]).encode()).hexdigest()[:16]
+    key = hashlib.sha256("\n".join([install, *dirs, *ids]).encode()).hexdigest()[:16]
     if test_tools:
         blob = "\n".join(git(repo, "rev-parse", f"{sha}:{path}")
                          for path in remote_test_tools.inputs(test_tools))
@@ -313,7 +288,7 @@ def ship(repo: Path, host: str, sha: str, name: str, gb: int = NEEDS["pytest"][1
                                  + result.stderr.decode(errors="replace"))
             print(f"[remote-pytest] {host} lacks {base[:10]}; sending the full history", flush=True)
     finally:
-        git(repo, "update-ref", "-d", ref)
+        subprocess.run(["git", "-C", str(repo), "update-ref", "-d", ref], capture_output=True)  # leftover ref is harmless
 
 
 def capture(command: list[str], log: Path, cwd: Path | None = None) -> int:
@@ -350,26 +325,26 @@ def run(invocations: list[list[str]], logs: list[Path], sha: str = "HEAD", repo:
         return []
     if stop is not None and stop.is_set():
         return [CANCELLED] * len(invocations)
-    deadline = clock() + wait
     cores = max((int(w[15:]) for inv in invocations for w in itertools.takewhile(ENV_ARG.match, inv)
                  if w.startswith("ROSY_JOB_CORES=") and w[15:].isdigit()), default=0)
     # D-553 4: every host ships and builds its venv once, then takes the next invocation when free.
-    work = Work(sorted(range(len(invocations)), key=lambda i, s=history(repo): -cost(repo, invocations[i], s)), on_done, stop=stop)
+    work = Work(queue_order(repo, invocations), on_done, stop=stop)
     reruns = {}  # Work index -> original failure and the remaining quarantine rerun; never a completed code
-    hosts = placed_hosts("pytest", cores=cores)
+    placement.reset(); host_probe.FULL = False; hosts = placed_hosts("pytest", cores=cores)  # FULL: only a real placement may say "full"
     wants = host_caps.needs(repo, sha, invocations)  # HOST_CAPABILITIES a test module declares
     while work.todo and not work.stop.is_set():
-        while not hosts or not host_caps.served(wants, [HEADROOM.get(h, {}) for h in hosts]):
+        deadline, hard = clock() + wait, clock() + host_probe.FULL_WAIT_S  # per placement attempt: productive host time must not eat the D-584 budget
+        while not hosts or not host_caps.served(wants, [host_caps.room(h, HEADROOM) for h in hosts]):
             if work.stop.is_set():
                 return cancelled(invocations, [work.codes.get(i) for i in range(len(invocations))])
-            if clock() + poll > deadline:
+            if clock() + poll > deadline and not (host_probe.FULL and clock() < hard):  # reachable but full keeps waiting
                 raise SystemExit(f"[remote-pytest] no test host reachable (D-584) after {wait:.0f} s;"
                                  " the tests did not run. Report them as not run; do not land or push.")
-            print(f"[remote-pytest] no test host reachable; retrying in {poll:.0f} s (D-584)", file=sys.stderr, flush=True)
+            print(f"[remote-pytest] {'hosts full' if host_probe.FULL else 'no test host reachable'}; retrying in {poll:.0f} s (D-584)", file=sys.stderr, flush=True)
             sleep(poll)
             hosts = placed_hosts("pytest", cores=cores)
         plan = workers(hosts, invocations, HEADROOM, os.environ.get("ROSY_TEST_HOSTS", DEFAULT_HOSTS).split(), BLOCKED)
-        plan = host_caps.cover(plan, hosts, wants, HEADROOM)  # workers() cuts by count, not by capability
+        plan = host_caps.cover(plan, hosts, wants, {h: host_caps.room(h, HEADROOM) for h in hosts})  # workers() cuts by count, not by capability
         if len(plan) == 1 and not work.codes and not reruns and not small_only(plan, HEADROOM):
             try:
                 codes = run_on(plan[0][0], invocations, logs, sha, repo, label,
@@ -403,7 +378,7 @@ def run(invocations: list[list[str]], logs: list[Path], sha: str = "HEAD", repo:
             ok = list(pool.map(attempt, plan))
         while work.todo and not work.stop.is_set():
             working = [h for (h, _), good in zip(plan, ok) if good and h not in work.lost and h not in deferred]
-            host_caps.strand(work, wants, [HEADROOM.get(h, {}) for h in working])
+            host_caps.strand(work, wants, [host_caps.room(h, HEADROOM) for h in working])
             if not working:
                 if deferred:
                     hosts = [h for h in placed_hosts("pytest", cores=cores) if h not in deferred]
@@ -447,7 +422,8 @@ def run_on(host: str, invocations: list[list[str]], logs: list[Path], sha: str, 
     print(f"[remote-pytest] {sha[:10]} on {host} (~/rosy-test/runs/{name})", flush=True)
     lost = None
     try:
-        ship(repo, host, sha, name, memory_history.reserve_gb_all(memory_history.path(repo), invocations))
+        want = wanted(kind, invocations, site=bool(HEADROOM.get(host, {}).get("site")))
+        ship(repo, host, sha, name, memory_history.reserve_gb_all(memory_history.path(repo), [inv for i, inv in enumerate(invocations) if want(i)] if want else invocations))
         deps_sha, dirs = deps(repo, sha, test_tools=test_tools) if test_tools else deps(repo, sha)
         if test_tools:
             blobs = ",".join(git(repo, "rev-parse", f"{sha}:{path}")
@@ -457,12 +433,12 @@ def run_on(host: str, invocations: list[list[str]], logs: list[Path], sha: str, 
         recipe = remote_test_tools.render_setup(VENV, test_tools)
         if remote(host, recipe, name, deps_sha, *dirs, timeout=STEP_TIMEOUT["venv"], tries=3).returncode != 0:
             raise SystemExit(f"[remote-pytest] venv setup on {host} failed")
-        cpu = SITE_CPU_QUOTA if host in SITES else ""
-        k = 0  # job number on this host's run dir
-        pick = host_caps.route(wanted(kind, invocations, site=bool(HEADROOM.get(host, {}).get("site"))), HEADROOM.get(host), host_caps.needs(repo, sha, invocations))
-        take = (lambda: work.take_small(pick, host)) if HEADROOM.get(host, {}).get("light") else lambda: work.take(pick, host)
+        cpu, k = SITE_CPU_QUOTA if host in SITES else "", 0  # k: job number on this host's run dir
+        pick = host_caps.route(want, host_caps.room(host, HEADROOM), host_caps.needs(repo, sha, invocations))
+        take = (lambda: work.take_small(pick, host)) if small_first(HEADROOM.get(host)) else lambda: work.take(pick, host)
         while not (lost and shared) and (i := take()) is not None:
             inv, log, queued = invocations[i], logs[i], round(time.monotonic() - work.began)
+            placement.charge(host, cost(repo, inv))
             print(f"[remote-pytest] pytest {' '.join(inv)}  -> {log}", flush=True)
             if lost:
                 work.codes[i] = remote_job.LOST_EXIT

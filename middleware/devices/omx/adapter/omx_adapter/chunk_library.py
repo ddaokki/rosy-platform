@@ -5,7 +5,7 @@ import json
 import math
 from pathlib import Path
 
-from .motion_profile import flow
+from .motion_profile import TemporalChunkEnsembler, blend_chunks, flow, receding_horizon_splice
 
 # The guard streams at most 10 deg/s; 5 native units/s keeps every joint under 9 deg/s.
 GUARD_UNITS_PER_S = 5.0
@@ -14,6 +14,7 @@ NAMES = ["shoulder_pan.pos", "shoulder_lift.pos", "elbow_flex.pos", "wrist_flex.
 # Taught carry height: turning low first scraped the jaws on the table on 2026-10-24.
 TRANSIT = {1: -27.0, 2: 18.0, 3: 46.0}
 PARK_SPEED = GUARD_UNITS_PER_S
+FOLDED_ROLL_LIFT = (10.0, -10.0)  # 11-20 arm_a: folded, the wrist camera hit the arm at roll +18..20; lift elbow -10 first
 # shoulder_lift moving negative lifts the arm's weight (rise from a reach). Guard logs 2026-10-26/27: its lag
 # behind the command was median/p90/max 1.8/3.5/4.75 deg at 6-8 deg/s and 1.0/1.8/3.0 deg at 4-6 deg/s; the
 # guard stops at 5 (a rise from x 0.24 m did on 2026-10-27). 2 units/s is 3.6 deg/s: at 3 (5.4 deg/s) a rise
@@ -33,11 +34,31 @@ def transit_path(start: list, goal: list, grip_transit: float, fps: int, transit
     turn pan/roll to the goal there, descend into the goal body pose, then set the goal's jaws.
     `transit` maps joint indexes to values (a cell profile's transit); default TRANSIT (arm S).
     `speed` is the fraction of the guard speed (a plan's transit_speed)."""
-    transit = TRANSIT if transit is None else transit
+    if (
+        start[1] >= -35.0
+        and goal[1] >= -35.0
+        and abs(start[0] - goal[0]) <= 15.0
+        and max(abs(a - b) for a, b in zip(start[:4], goal[:4])) <= 24.0
+        and abs(start[4] - goal[4]) <= 45.0
+    ):
+        return flow([list(start), list(goal[:6])], fps, speed * PARK_SPEED, blend=[False, False], blend_s=0.25,
+                    rise_speed=RISE_SPEED)
+    if transit is None:
+        transit = (
+            {1: max(TRANSIT[1], min(start[1], goal[1], -16.0) - 5.0), 2: TRANSIT[2], 3: TRANSIT[3]}
+            if start[1] > -22.0 and goal[1] > -22.0 and abs(start[0] - goal[0]) <= 15.0
+            else TRANSIT
+        )
     waypoints = [list(start)]
     waypoints.append(waypoints[-1][:5] + [grip_transit])
     waypoints.append([transit.get(i, v) for i, v in enumerate(waypoints[-1])])
-    waypoints.append([goal[i] if i in (0, 4) else v for i, v in enumerate(waypoints[-1])])
+    turn = [goal[i] if i in (0, 4) else v for i, v in enumerate(waypoints[-1])]
+    if goal[1] <= waypoints[-1][1] and max(abs(turn[i] - waypoints[-1][i]) for i in (0, 4)) <= 8.0:
+        waypoints.append(list(goal[:5]) + [grip_transit])
+        waypoints.append(list(goal[:6]))
+        return flow(waypoints, fps, speed * PARK_SPEED, blend=[False, False, True, False, False], blend_s=0.6,
+                    rise_speed=RISE_SPEED)
+    waypoints.append(turn)
     waypoints.append(list(goal[:5]) + [grip_transit])
     waypoints.append(list(goal[:6]))
     # One flowing move, eased in and out (no jerk step), the lift rising no faster than RISE_SPEED: the turn
@@ -47,10 +68,38 @@ def transit_path(start: list, goal: list, grip_transit: float, fps: int, transit
                 rise_speed=RISE_SPEED)
 
 
+def chain_path(steps: list[list], fps: int, blend_s: float = 0.25) -> list:
+    """Blend a list of non-empty frame sequences so consecutive body chunks flow without dead stops."""
+    out: list = []
+    for frames in steps:
+        if not frames:
+            continue
+        out = blend_chunks(out, frames, fps, blend_s=blend_s, vmax=GUARD_UNITS_PER_S) if out else [list(f) for f in frames]
+    return out
+
+
 def park_path(start: list, home: list, closed: float, fps: int, transit: dict | None = None,
               speed: float = 0.85) -> list:
-    """Close the jaws, rise, turn at that height, then descend into home (jaws stay closed)."""
-    return transit_path(start, list(home[:5]) + [closed], closed, fps, transit, speed)
+    """Close the jaws, rise, turn at that height, then descend into home (jaws stay closed);
+    stay folded for near-home or already-folded pan turns (`wait` side -> `home`) instead of unfolding."""
+    goal = list(home[:5]) + [closed]
+    near_home = max(abs(a - b) for a, b in zip(start[:5], goal[:5])) <= 5.0 and abs(start[5] - closed) <= 5.0
+    folded_pose = (
+        start[1] <= -50.0
+        and goal[1] <= -50.0
+        and max(abs(a - b) for a, b in zip(start[1:4], goal[1:4])) <= 10.0
+        and abs(start[0] - goal[0]) <= 70.0
+        and abs(start[4] - goal[4]) <= 45.0
+    )
+    if near_home or folded_pose:
+        waypoints = [list(start)] + ([list(start[:5]) + [closed]] if abs(start[5] - closed) > 5.0 else [])
+        if abs(start[4] - goal[4]) > FOLDED_ROLL_LIFT[0]:
+            waypoints += [[*w[:2], w[2] + FOLDED_ROLL_LIFT[1], *w[3:]] for w in (waypoints[-1], goal)]
+        waypoints.append(goal)
+        rate = (0.5 if abs(start[0] - goal[0]) <= 12.0 else 1.0) * speed * PARK_SPEED
+        return flow(waypoints, fps, rate, blend=[False] * len(waypoints), blend_s=0.2,
+                    rise_speed=RISE_SPEED)
+    return transit_path(start, goal, closed, fps, transit, speed)
 
 
 def load_library(path: Path) -> dict:

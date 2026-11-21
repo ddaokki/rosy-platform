@@ -55,8 +55,8 @@ class LaneJunctionPort(Protocol):
     async def front_camera(self, robot_id: str) -> dict:
         """D-601 B: ``GET /api/v1/vision/front/status``."""
 
-    async def rotate_to(self, robot_id: str, delta_deg: float, operator_name: str) -> dict:
-        """D-603: ``POST /api/v1/motion/rotate_to`` (the trip start's alignment turn)."""
+    async def rotate_to(self, robot_id: str, delta_deg: float, operator_name: str, tol_deg: Optional[float] = None) -> dict:
+        """D-603: ``POST /api/v1/motion/rotate_to`` (the trip start's alignment turn; the arrival alignment sets ``tol_deg``)."""
 
     async def rotate_status(self, robot_id: str) -> dict:
         """D-603: ``GET /api/v1/motion/rotate_to``."""
@@ -125,8 +125,8 @@ class HttpLaneJunction:
     async def front_camera(self, robot_id: str) -> dict:
         return await self._client(robot_id).front_status()
 
-    async def rotate_to(self, robot_id: str, delta_deg: float, operator_name: str) -> dict:
-        return await self._client(robot_id).rotate_to(delta_deg, operator_name)
+    async def rotate_to(self, robot_id: str, delta_deg: float, operator_name: str, tol_deg: Optional[float] = None) -> dict:
+        return await self._client(robot_id).rotate_to(delta_deg, operator_name, tol_deg)
 
     async def rotate_status(self, robot_id: str) -> dict:
         return await self._client(robot_id).rotate_to_status()
@@ -174,6 +174,9 @@ class TripConfig:
     #: D-603: a start refused TRIP_START_HEADING_MISMATCH on its lane asks CORE ``rotate_to`` first
     #: (off until field-accepted).
     auto_align: bool = False
+    #: D-1022: a free goal needs an approved map binding for the robot's loaded grid and the active
+    #: site map version; the robot's own map_id equal to the site's no longer proves one frame.
+    map_binding_required: bool = False
     #: No ``stall_m`` of progress along the plan for this long (outside a junction manoeuvre or a
     #: replan hold) stops the trip (site config ``fleet.trip.stall_s``).
     stall_s: float = 20.0
@@ -194,7 +197,7 @@ class TripConfig:
     def __post_init__(self) -> None:
         for item in fields(self):
             value = getattr(self, item.name)
-            if item.name in ("lane_camera_check", "auto_align"):
+            if item.name in ("lane_camera_check", "auto_align", "map_binding_required"):
                 if not isinstance(value, bool):
                     raise ValueError(f"fleet.trip.{item.name} must be true or false")
                 continue
@@ -227,7 +230,7 @@ class TripError(Exception):
 
 def pose_diagnostics(pose) -> dict:
     # the provider's types are its own; the trip row stores JSON (a dataclass becomes its str)
-    keys = ("sightings_filtered_map_id", "odom_refused", "odom_refused_reason")
+    keys = ("sightings_filtered_map_id", "odom_refused", "odom_refused_reason", "stale_source")
     return json.loads(json.dumps({key: getattr(pose, key, None) for key in keys}, default=str))
 
 

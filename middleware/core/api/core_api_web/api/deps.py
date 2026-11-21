@@ -30,6 +30,7 @@ from typing import Protocol
 from core_features.calibration import CalibrationSessionError
 from core_features.command.approval_trials import TrialRefused
 from core_features.command.arbitration import Mode
+from core_features.safety.limits import SpeedLimits
 from core_common.protocol.trip_lease import DEFAULT_TTL_S as TRIP_LEASE_DEFAULT_TTL_S, TripLeaseError
 from core_features.diagnostics.collector import worst
 from core_features.docking.database import DockError, DockInstance, DockType
@@ -40,6 +41,7 @@ from core_common.protocol.line_authority import AuthorityRefused
 from core_features.localization import MissionRefused
 from core_features.maps import valid_costmap_scope
 from core_features.navigation.manager import GOAL_LEASE_MAX_S, NavigationError
+from core_features.navigation.planned_path import PlannedPathScope
 from core_features.navigation.route import MAX_POINTS, RoutePoint
 from core_features.swarm import SwarmError
 from core_features.waypoints.manager import Waypoint
@@ -55,8 +57,10 @@ __all__ = [
     "TRIP_LEASE_DEFAULT_TTL_S",
     "TripLeaseError",
     "Mode",
+    "SpeedLimits",
     "TrialRefused",
     "NavigationError",
+    "PlannedPathScope",
     "GOAL_LEASE_MAX_S",
     "MAX_POINTS",
     "RoutePoint",
@@ -114,6 +118,7 @@ class CoreServicesLike(Protocol):
     inventory: Any
     maps: Any
     approval_trials: Any
+    slam_fallback: Any
     line_follow: Any
     line_advice: Any
     localization: Any
@@ -450,8 +455,18 @@ def authenticate(config: dict, bearer: Optional[str], query_token: Optional[str]
 
 #: D-548: on a device the shared dev tokens drive the robot but never hand out a shell, a
 #: credential that outlives the marker, or a new network, release or boot.
+ARM_LEASE_PATHS = ("/api/v1/arm/lease", "/api/v1/arm/hold", "/api/v1/arm/stop")
 SHARED_DEV_REFUSED_PREFIXES = ("/api/v1/host/ssh", "/api/v1/auth/enrollment-codes")
 SHARED_DEV_REFUSED_WRITES = ("/api/v1/host/", "/api/v1/system/tokens", "/api/v1/system/dds")
+
+
+def lease_principal_refused(svc, auth, path) -> bool:
+    """D-807: the Fleet lease credential reaches only the arm lease/hold/stop routes; no websocket path at all.
+
+    Shared by the HTTP dependency and the websocket authorizer so neither can be a way around the other.
+    """
+    lease_principal = getattr(getattr(svc, 'arm_policy', None), 'lease_principal', None)
+    return bool(lease_principal) and auth.token_id == lease_principal and path not in ARM_LEASE_PATHS
 
 
 def auth_dependency(request: Request,
@@ -466,6 +481,9 @@ def auth_dependency(request: Request,
         if (path.startswith(SHARED_DEV_REFUSED_PREFIXES)
                 or (request.method not in ("GET", "HEAD") and path.startswith(SHARED_DEV_REFUSED_WRITES))):
             raise ApiError("FORBIDDEN", 403, "공용 개발 토큰으로는 이 작업을 할 수 없습니다 (D-548)")
+    # D-807: the Fleet lease principal is a machine credential for the arm lease/hold/stop routes only.
+    if lease_principal_refused(request.app.state.core, auth, request.url.path):
+        raise ApiError("FORBIDDEN", 403, "this credential may only deliver arm leases and holds")
     return auth
 
 

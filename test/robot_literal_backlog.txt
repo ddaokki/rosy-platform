@@ -22,7 +22,7 @@ middleware/drive/runtime/goal_escape.py
 middleware/perception/sensor_nodes/ir_adc_node.py
 middleware/perception/sensors/line_observation/line_observer_node.py
 middleware/perception/localization/loc_assist_node.py
-middleware/drive/motion_limits/adapter/node.py
+middleware/drive/motion_limits/adapter/node_helpers.py
 middleware/perception/sensors/sensing/body.py
 middleware/perception/sensors/sensing/dock_tag.py
 middleware/perception/sensors/sensing/ir_adc.py
@@ -34,7 +34,7 @@ integrations/perception/perception_runtime/perception/camera_ground.py
 middleware/drive/tracking/wander/navigator.py
 middleware/perception/map/map_260905.world
 middleware/perception/map/map_260905_update_v2/original/map_260905.world
-middleware/perception/tools/device/hotpath_measure.py
+middleware/drive/tools/device/hotpath_measure.py
 middleware/perception/tools/device/ir_line_calibrate.py
 middleware/drive/behaviors/line_follow/clearance.py
 integrations/simulation/gazebo/config/simulation_actuation.yaml
@@ -72,3 +72,24 @@ contracts/learning/src/rosy/contracts/learning/artifacts.py
 # D-449: preserved recording schema and Episode body validator; binds Pinky provenance only, grants no command authority. Product-profile registration remains the eventual owner.
 contracts/learning/src/rosy/contracts/learning/pinky.py
 operations/fleet/fleet/traffic/lane_traffic.py
+middleware/perception/observers/bay_line_observer_node.py
+operations/fleet/fleet/pipeline/__init__.py
+operations/fleet/fleet/pipeline/omx_cell_policy.py
+operations/fleet/fleet/pipeline/orchestrator.py
+operations/fleet/fleet/pipeline/pinky_policy.py
+operations/fleet/fleet/localization/lane_compliance.py
+operations/fleet/fleet/server/console/charge_bay_routes.py
+operations/fleet/fleet/server/pose/map_pose_service.py
+operations/overhead/rosy_vision/track/anchor_head_tracker.py
+# 2026-11-13 main red: functional "pinky" cell/camera/robot-kind ids that landed in 8b65ceaa0f/fec389d9c7 (and the pipeline_routes split); shrink with the de-Pinky plan.
+contracts/learning/src/rosy/contracts/learning/promotion_request.py
+operations/fleet/fleet/pipeline/station_zones.yaml
+operations/fleet/fleet/server/cell/cell_real2sim_helpers.py
+operations/fleet/fleet/server/ledger/berth_parking_helpers.py
+operations/fleet/fleet/server/sitemap/pipeline_cell_task_routes.py
+operations/fleet/fleet/server/sitemap/pipeline_gate_routes.py
+operations/fleet/fleet/server/sitemap/pipeline_routes.py
+operations/fleet/fleet/server/tracking/tracking_anchors.py
+operations/overhead/rosy_vision/track/anchor_feed.py
+# (b) provenance only: SOURCE.json names the upstream repo pinklab-art/pinky_pro (3D asset boundary, 2026-11-19); the upstream name is the record, not a robot configuration value.
+middleware/devices/pinky/description/SOURCE.json

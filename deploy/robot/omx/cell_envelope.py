@@ -23,18 +23,29 @@ def digest(value) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+_CODE_DIGEST_CACHE: dict[tuple, str] = {}
+
+
 def _code_digest() -> str:
     from omx_adapter import chunk_library, coordination, motion_profile
 
     root = Path(__file__).resolve().parent
     files = {name: root / name for name in (
         "cell_envelope.py", "cell_robot_profile.py", "cell_params.py", "cell_pipeline.py", "cell_pipeline_io.py", "cell_attempts.py",
-        "cell_auto_pick.py", "cell_transfer.py", "cell_hooks.py", "cell_scene_guard.py", "cell_jaw_axis.py",
+        "cell_auto_pick.py", "cell_transfer.py", "cell_unwedge.py", "cell_hooks.py", "cell_scene_guard.py", "cell_jaw_axis.py",
         "cell_pivot.py", "cell_calibrate.py", "cell_finger_room.py", "cell_two_arm.py", "cell_coordinate.py",
         "guarded_native.py", "chunk_runner.py", "grasp_planner.py", "motion_profile.py", "teach_trajectory.py")}
     files.update({module.__name__: Path(module.__file__) for module in (chunk_library, coordination, motion_profile)})
-    return digest({name: hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
-                   for name, path in files.items()})
+    cache_key = (
+        tuple((name, path.stat().st_mtime_ns, path.stat().st_size) for name, path in sorted(files.items())),
+        Path.read_bytes,
+    )
+    if cache_key not in _CODE_DIGEST_CACHE:
+        _CODE_DIGEST_CACHE[cache_key] = digest({
+            name: hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            for name, path in files.items()
+        })
+    return _CODE_DIGEST_CACHE[cache_key]
 
 
 def runtime_context(robot_config: dict, bus, fps: int, *, operating_profile=None, params=None) -> dict:
@@ -47,16 +58,25 @@ def runtime_context(robot_config: dict, bus, fps: int, *, operating_profile=None
         from cell_params import load
 
         params = load()["values"]
+    common_regs = ("Operating_Mode", "PWM_Limit", "Position_P_Gain", "Position_I_Gain",
+                   "Position_D_Gain", "Profile_Velocity", "Profile_Acceleration")
+    use_sync = "read" not in vars(bus) and hasattr(bus, "model_ctrl_table")
+    batch: dict[str, dict[str, int]] = {}
+    if use_sync:
+        for key in common_regs:
+            batch[key] = bus.sync_read(key, list(NAMES), normalize=False, num_retry=2)
+        cur_names = [n for n in NAMES if bus.motors[n].model.startswith(("xm", "xl330"))]
+        if cur_names:
+            batch["Current_Limit"] = bus.sync_read("Current_Limit", cur_names, normalize=False, num_retry=2)
     motors = {}
     for name in NAMES:
         motor = bus.motors[name]
-        registers = ["Operating_Mode", "PWM_Limit", "Position_P_Gain", "Position_I_Gain",
-                     "Position_D_Gain", "Profile_Velocity", "Profile_Acceleration"]
+        registers = list(common_regs)
         if motor.model.startswith(("xm", "xl330")):
             registers.append("Current_Limit")
         motors[name] = {"id": motor.id, "model": motor.model,
                         "calibration": asdict(bus.calibration[name]),
-                        "registers": {key: bus.read(key, name) for key in registers}}
+                        "registers": {key: batch[key][name] if use_sync else bus.read(key, name) for key in registers}}
     return {"scope": "hardware", "session_id": uuid.uuid4().hex, "operating_profile": binding,
             "sha256": digest({"robot": robot_config, "motors": motors, "fps": fps,
                               "operating_profile": binding, "params": params, "code": _code_digest()})}
@@ -122,7 +142,9 @@ def payload_check(config: dict, conditions: dict) -> tuple[dict | None, str | No
     return facts, (None if p["kg"] <= facts["bound_kg"] else "payload_over_bound")
 
 
-def assess(config: dict, calibration: dict, library: dict, state: dict, *, now=None, sequence=SEQUENCE) -> dict:
+def assess(config: dict, calibration: dict, library: dict, state: dict, *,
+           now=None, sequence=SEQUENCE, library_sha256: str | None = None,
+           check_home: bool = True, allow_pending: dict | None = None) -> dict:
     """Exact paths only: no radius shrink, spatial interpolation or automatic promotion from success."""
     out = {"schema": SCHEMA, "mode": "automatic", "status": "unverified", "allowed": False,
            "reason": "not_reviewed"}
@@ -142,15 +164,18 @@ def assess(config: dict, calibration: dict, library: dict, state: dict, *, now=N
         conditions = _conditions(config)
         import cell_params
 
+        raw_params = config.get("params")
+        effective_params = (cell_params._DEFAULT_VALUES if not raw_params
+                            else {name: cell_params.get(raw_params, name) for name in cell_params.DEFAULTS})
         conditions_sha = digest({"conditions": conditions, "calibration": calibration,
                                   "profiles": config.get("profiles"), "cameras": config.get("cameras"),
                                   "sites": config.get("sites"), "plan": config.get("plan"),
                                   "verify_tol_mm": verification_tolerance(config), "sequence": list(sequence),
-                                  "params": {name: cell_params.get(config.get("params"), name)
-                                             for name in cell_params.DEFAULTS}})
+                                  "params": effective_params})
         out.update(scope=context["scope"], runtime_sha256=context["sha256"], session_id=context["session_id"],
                    conditions=conditions, operating_profile=profile["binding"],
-                   conditions_sha256=conditions_sha, library_sha256=digest(library), client_code_sha256=_code_digest())
+                   conditions_sha256=conditions_sha, library_sha256=library_sha256 or digest(library),
+                   client_code_sha256=_code_digest())
         out["task_sha256"] = digest({key: out[key] for key in (
             "scope", "runtime_sha256", "conditions_sha256", "library_sha256", "client_code_sha256", "operating_profile")})
         out["payload"], over = payload_check(config, conditions)
@@ -186,17 +211,16 @@ def assess(config: dict, calibration: dict, library: dict, state: dict, *, now=N
         if (type(required) is not int or required < 1 or not _number(rate) or not 0 < rate <= 1
                 or not _number(tolerance) or tolerance <= 0):
             raise ValueError("review must specify repetition, success and start tolerances")
-        positions, home = state.get("state"), library["chunks"]["home"][-1]
-        if (not isinstance(positions, list) or len(positions) != 6 or len(home) != 6
-                or any(not _number(v) for v in positions + home)
-                or max(abs(a - b) for a, b in zip(positions[:5], home[:5])) > tolerance):
-            return {**out, "reason": "start_not_home"}
         ledger = Path(document["attempts_path"]).expanduser()
         if not ledger.is_absolute():
             ledger = review_path.parent / ledger
         if ledger.resolve() != (Path(config["work_dir"]).expanduser() / "attempts.jsonl").resolve():
             raise ValueError("review must use this pipeline's active attempt ledger")
-        if ledger.with_suffix(".pending.json").exists():
+        pending = ledger.with_suffix(".pending.json")
+        if allow_pending is None:
+            if pending.exists():
+                return {**out, "reason": "incomplete_attempt"}
+        elif not pending.exists() or json.loads(pending.read_text(encoding="utf-8")) != allow_pending:
             return {**out, "reason": "incomplete_attempt"}
         rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
         if any(not isinstance(row, dict) or not isinstance(row.get("envelope", {}), dict) for row in rows):
@@ -217,12 +241,18 @@ def assess(config: dict, calibration: dict, library: dict, state: dict, *, now=N
             raise ValueError("trials must retain their attempt schema and scope")
         if any(not isinstance(r.get("verify", {}), dict) or not isinstance(r.get("transfer", {}), dict) for r in trials):
             raise ValueError("invalid trial observations")
-        successes = sum(r.get("outcome") == "placed" and (r.get("verify") or {}).get("inside") is True
+        successes = sum(r.get("outcome") == "placed" and (r.get("verify") or {}).get("verified") is True
+                        and (r.get("verify") or {}).get("inside") is True
                         and (r.get("transfer") or {}).get("result") == "placed" for r in trials)
         out.update(attempts=len(trials), successes=successes, evidence_ref=review["evidence_ref"],
                    reviewed_by=review["reviewed_by"])
         if len(trials) < required or successes / len(trials) < rate:
             return {**out, "status": "failed", "reason": "acceptance_not_met"}
+        positions, home = state.get("state"), library["chunks"]["home"][-1]
+        if (not isinstance(positions, list) or not isinstance(home, list)
+                or len(positions) != 6 or len(home) != 6 or any(not _number(v) for v in positions + home)
+                or (check_home and max(abs(a - b) for a, b in zip(positions[:5], home[:5])) > tolerance)):
+            return {**out, "reason": "start_not_home"}
         return {**out, "allowed": True, "status": "verified", "reason": "reviewed_exact_task"}
     except (OSError, UnicodeError, ValueError, TypeError, KeyError, IndexError):
         return {**out, "reason": "evidence_unavailable"}
@@ -260,7 +290,8 @@ def review_candidates(rows: list[dict]) -> dict:
             candidate["automatic_failures"] += 1
     for candidate in tasks.values():
         trials = candidate.pop("trials")
-        count = sum(r.get("outcome") == "placed" for r in trials)
+        count = sum(r.get("outcome") == "placed" and (r.get("verify") or {}).get("verified") is True
+                    and (r.get("verify") or {}).get("inside") is True for r in trials)
         candidate.update(attempts=len(trials), successes=count, attempts_sha256=digest(trials),
                          observed_success_fraction=count / len(trials) if trials else None)
     return tasks

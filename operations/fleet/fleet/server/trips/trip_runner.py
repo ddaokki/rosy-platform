@@ -14,7 +14,6 @@ instruction into a refused block (M1 sends no authority). Laps: ``trip_laps``; h
 from __future__ import annotations
 
 import asyncio
-import inspect
 import logging
 import math
 import time
@@ -25,39 +24,38 @@ import httpx
 from core_common.link_retry import start_offset
 from core_common.robot_body import nominal_body_for
 from fleet.hub.hub import HubError
-from fleet.routing.cost import STOP
-from fleet.routing.execute import lane_action
-from fleet.server.trip_geometry import pose_view
+from fleet.routing.cost import STOP  # noqa: F401
+from fleet.routing.execute import lane_action  # noqa: F401
+from fleet.server.trip_admission import LOCALIZED, TripAdmission, cached_battery  # noqa: F401
+from fleet.server.trip_geometry import pose_view  # noqa: F401
+from fleet.server.trip_halts import TripHalts, error_code as _code
+from fleet.server.trip_laps import LAP_RETRIES, LAP_RETRY_S, convoy_refusal, stop_points  # noqa: F401
 from fleet.server.trip_live import LiveTrip
 from fleet.server.trip_ports import (LaneJunctionPort, MapPose, MapPosePort, TripCapsPort, TripConfig,  # noqa: F401
                                      TripError)
+from fleet.server.trip_preview import observe
+from fleet.server.trip_progress import MANOEUVRE, TripProgress  # noqa: F401
+from fleet.server.trip_replan import TripReplan
+from fleet.server.trip_runner_helpers import (  # noqa: F401
+    TripRunnerHelpers, _ROBOT_ERRORS, _build_started_view, _caps_view,
+    _check_start_traffic, _maybe,
+)
+from fleet.server.trip_station_align import StationAlign
+from fleet.server.trip_steps import TripSteps
 from fleet.traffic.lane_traffic import TrafficService
 from fleet.traffic.trip_advice import AdviceSender
 from fleet.traffic.trip_authority import AuthoritySender
 from fleet.traffic.trip_lease import TripLease
-from fleet.server.trip_admission import LOCALIZED, TripAdmission, cached_battery  # noqa: F401
-from fleet.server.trip_halts import TripHalts, error_code as _code
-from fleet.server.trip_laps import LAP_RETRIES, LAP_RETRY_S, convoy_refusal, stop_points  # noqa: F401
-from fleet.server.trip_progress import MANOEUVRE, TripProgress  # noqa: F401
-from fleet.server.trip_preview import observe
-from fleet.server.trip_replan import TripReplan
-from fleet.server.trip_steps import TripSteps
-from fleet.swarm.transport import RobotApiError
 
 _LOG = logging.getLogger(__name__)
 
 #: D-490 5: a plan may be started within this long on the same map version.
 PLAN_TTL_S = 30.0
-_ROBOT_ERRORS = (RobotApiError, HubError, OSError, RuntimeError, ValueError, httpx.HTTPError)
 
 
-async def _maybe(value):
-    return await value if inspect.isawaitable(value) else value
-
-
-class TripRunner(TripAdmission, TripProgress, TripSteps, TripReplan):
+class TripRunner(TripRunnerHelpers, TripAdmission, TripProgress, TripSteps, TripReplan, StationAlign):
     """Start checks: ``trip_admission``; progress predicates: ``trip_progress``; per-period steps: ``trip_steps``;
-    replans and laps: ``trip_replan``."""
+    replans and laps: ``trip_replan``; read queries and helpers: ``trip_runner_helpers``."""
 
     def __init__(self, *, store, routing_config, caps: TripCapsPort, poses: MapPosePort,
                  junction: LaneJunctionPort, goal: Callable[..., Awaitable[dict]],
@@ -70,8 +68,11 @@ class TripRunner(TripAdmission, TripProgress, TripSteps, TripReplan):
                  traffic: Optional[TrafficService] = None, traffic_zones=None, authority: bool = False,
                  traffic_signals=(), signal_advice: bool = False, lease: Optional[dict] = None,
                  renew_lease: Optional[Callable[[str], Awaitable[None]]] = None,
-                 battery: Optional[Callable[[str], Awaitable[Optional[dict]]]] = None) -> None:
+                 battery: Optional[Callable[[str], Awaitable[Optional[dict]]]] = None,
+                 align_gate: Callable[[str], Optional[str]] = lambda _place: None) -> None:
         self._store = store
+        #: Arrival alignment (trip_station_align): place id -> None (may turn) or the reason it may not.
+        self._align_gate = align_gate
         #: D-1003: the pose port's robot snapshot (the read its map pose came from); free goals go out in the
         #: robot's own Nav2 map frame. A port without one (test plants) keeps the site frame as is.
         self._robot_state = getattr(poses, "state", None)
@@ -112,46 +113,10 @@ class TripRunner(TripAdmission, TripProgress, TripSteps, TripReplan):
         self.halts = TripHalts(store, junction, config, self._call, clock, cancel_goal,
                                lambda robot_id: self._release_queue(robot_id), self.robot_busy, roster)
 
-    # ---- reads ------------------------------------------------------------------------
-
-    def open_trips(self) -> list[dict]:
-        return [live.view for live in self._live.values() if live.open]
-
-    def running(self) -> Optional[dict]:
-        """The most recently started open trip (the one-trip console reads it); ``open_trips`` has all."""
-        views = self.open_trips()
-        return max(views, key=lambda view: view["created_at"]) if views else None
-
-    def robot_busy(self, robot_id: str) -> bool:
-        """A running trip owns this robot's motion (other Fleet commands answer TRIP_ROBOT_BUSY)."""
-        live = self._live.get(robot_id)
-        return live is not None and live.open
-
-    def leg_mode(self, robot_id: str) -> Optional[str]:
-        """Drive mode (``lane``/``free``) of the open trip's current segment; None when it cannot be told."""
-        live = self._live.get(robot_id)
-        try:
-            return live.arc(live.view["segment_index"]).drive_mode if live is not None and live.open else None
-        except (KeyError, IndexError, TypeError):
-            return None
-
-    def convoy_refusal(self, robot_id: str, leader: str, **cycle) -> Optional[tuple]:
-        return convoy_refusal(self._live, robot_id, leader, **cycle)
-
-    def _find(self, trip_id: str) -> Optional[LiveTrip]:
-        return next((live for live in self._live.values() if live.view["trip_id"] == trip_id), None)
-
-    def view(self, trip_id: str) -> Optional[dict]:
-        live = self._find(trip_id)
-        return live.view if live is not None else self._store.trip(trip_id)
-
-    def recent(self, limit: int = 20) -> list[dict]:
-        return [self.view(t["trip_id"]) for t in self._store.trips(limit=limit)]
-
     # ---- operator actions -------------------------------------------------------------
 
     async def start(self, plan_id: str, principal_id: str, job_id: Optional[str] = None, start_token=None,
-                    start_guard=None) -> dict:
+                    start_guard=None, purpose: Optional[str] = None) -> dict:
         row = self._store.plan(plan_id)
         plan = (row or {}).get("result", {}).get("plan")
         if plan is None:
@@ -173,7 +138,8 @@ class TripRunner(TripAdmission, TripProgress, TripSteps, TripReplan):
             if self.lease.job_of(robot_id) not in (None, job_id):  # D-763 6: a job holds it; before any turn
                 raise TripError(409, "TRIP_ROBOT_BUSY", {"reason": "job", "owner_kind": "mission"})
             self._check_engaged(robot_id)
-            await self._check_battery(robot_id)
+            if purpose != "charge_return":  # D-1029: the way to a charger, like a charge_session job; CORE keeps 10 %/5 %
+                await self._check_battery(robot_id)
             await self._guard_start(robot_id, start_token, start_guard)
             start_at = (row.get("request") or {}).get("start_at")
             pose, enable, turns = await self._start_pose(
@@ -181,53 +147,31 @@ class TripRunner(TripAdmission, TripProgress, TripSteps, TripReplan):
                 start_token=start_token, start_guard=start_guard)
             await self._guard_start(robot_id, start_token, start_guard)
             pose_observed_at = self._clock()
-            lease = await self.lease.open(robot_id, {"trip_id": plan_id, "started_by": principal_id, "job_id": job_id}, caps)
+            lease = await self.lease.open(robot_id, {"trip_id": plan_id, "started_by": principal_id, "job_id": job_id,
+                                                  "purpose": purpose}, caps)
             try:
                 self._check_start_token(robot_id, start_token)
                 self._check_engaged(robot_id)
                 graph = self._graph_for(plan["map_version"])  # the awaits above may have seen an activation
-                caps_view = {"kind": caps.kind, "modes": sorted(caps.modes), "max_speed": caps.max_speed,
-                             "junction_turn": caps.junction_turn, "junction_pivot": caps.junction_pivot,
-                             "lane_arc": caps.lane_arc, "lane_arc_map_anchor": getattr(caps, "lane_arc_map_anchor", False),
-                             "line_follow_authority": getattr(caps, "line_follow_authority", False),  # D-760 3: shrink
-                             "line_follow_authority_shrink": getattr(caps, "line_follow_authority_shrink", False), "lane_instruction_stamp": getattr(caps, "lane_instruction_stamp", False), "line_follow_route_guide": getattr(caps, "line_follow_route_guide", False),
-                             "line_follow_advice": getattr(caps, "line_follow_advice", False), "lane_turn_map_entry": getattr(caps, "lane_turn_map_entry", False),
-                             "lane_bend": caps.lane_bend, "lane_bend_next_line": getattr(caps, "lane_bend_next_line", False), "lane_bend_map_entry": getattr(caps, "lane_bend_map_entry", False)}
+                caps_view = _caps_view(caps)
                 plan, request, lap_route, arcs, moved = stop_points(  # D-517 3: no stop inside a zone
                     self._store.active(), plan, row["request"], caps_view, frozenset(self._blocked()), self._routing,
                     self.config.max_turn_deg, self.traffic)
                 if start_at is not None and moved is not None:
                     raise TripError(422, "TRIP_START_PLACE_MOVED", moved)
-                leader = (request.get("convoy") or {}).get("leader")
-                refused = leader and (self.convoy_refusal(robot_id, leader, arcs=arcs, segments=plan["segments"]) or (
-                    self.authority.mode(caps) != "core" and ("TRIP_CONVOY_NO_AUTHORITY", {"leader": leader})))
-                if refused:  # D-517 9 M3: a follower keeps its gap only through CORE authority
-                    raise TripError(422, *refused)
-                refused = self.traffic.signal_refusal(plan["segments"], self.authority.mode(caps))
-                if refused:  # D-525 1/6: not from inside a signalled zone; crossing one needs CORE authority
-                    raise TripError(422, *refused)
-                if repeat:  # D-517 3: no await from this check to the trip opening
-                    full = self.traffic.loop_full(arcs, self._live.values())
-                    if full is not None:  # a convoy counts as 1 + N robots
-                        raise TripError(422, "TRIP_CONVOY_LOOP_FULL" if leader else "TRIP_LOOP_FULL", full)
+                leader = _check_start_traffic(self, robot_id, plan, request, arcs, caps, repeat)
             except TripError:  # the lease opened for a trip that did not start
                 if lease is not None:
                     await self.lease.release(robot_id, lease["lease_id"])
                 raise
-            now = self._clock()
-            view = {"trip_id": plan_id, "plan_id": plan_id, "robot_id": robot_id, "started_by": principal_id,
-                    "state": "started", "reason": None, "detail": notes, "map_version": plan["map_version"],
-                    "plan": {k: plan[k] for k in ("segments", "places", "actions")}, "segment_index": 0,
-                    "hold": None, "pose": pose_view(pose), "created_at": now, "updated_at": now,
-                    "body_half_width_m": body.half_width_m if body is not None else None,
-                    "pose_observed_at": pose_observed_at,
-                    "repeat": repeat, "lap": 1 if repeat else None, "caps": caps_view,
-                    "traffic_authority": self.authority.mode(caps), "convoy": leader and {"leader": leader},
-                    "lease": lease, "stop_moved": moved}
-            if enable:  # D-760 2: lease -> line ON -> first authority (CORE refuses one while OFF)
-                view["detail"]["line_follow_started"] = False
-            if turns:  # D-603: the alignment turns CORE made before this start
-                view["detail"]["aligned"] = turns
+            view = _build_started_view(
+                plan_id=plan_id, robot_id=robot_id, principal_id=principal_id, notes=notes,
+                plan=plan, pose=pose, now=self._clock(), body=body,
+                pose_observed_at=pose_observed_at, repeat=repeat, caps_view=caps_view,
+                traffic_authority=self.authority.mode(caps), leader=leader,
+                lease=lease, moved=moved, enable=enable, turns=turns)
+            if purpose is not None:  # D-1029: renews carry it too (CORE refuses a changed purpose)
+                view["purpose"] = purpose
             live = LiveTrip(view, graph, request)
             live.inherited = self.held_stops.pop(robot_id, None) if plan["segments"] else None  # D-763 7
             live.lap_route, live.lap_arcs = lap_route, arcs
@@ -338,6 +282,26 @@ class TripRunner(TripAdmission, TripProgress, TripSteps, TripReplan):
             _LOG.exception("trip loop could not record its failure")
             live.view.update(state="failed", reason="TRIP_LOOP_ERROR")
 
+    async def map_pose(self, robot_id: str) -> Optional[MapPose]:
+        """The trip map pose (D-494 3) after one forced state read; None when it cannot be read."""
+        try:
+            if (refresh := getattr(self._poses, "refresh", None)) is not None:  # one forced state/odom read per tick (D-494 3)
+                await self._call(refresh(robot_id, force_rest=True, **self._after(self._poses, robot_id)))
+            self._unread.discard(robot_id)
+        except (HubError, OSError, httpx.TransportError):  # D-760 4/8: only no answer is an unread state
+            self._unread.add(robot_id)
+            if self._clock() - self._refresh_warned_at >= 30.0:
+                self._refresh_warned_at = self._clock()
+                _LOG.warning("state refresh for %s failed (repeats muted 30 s)", robot_id, exc_info=True)
+        try:
+            return await self._call(self._driving_pose(robot_id))
+        except Exception:  # a pose that cannot be read is no pose
+            _LOG.exception("map pose for %s failed", robot_id)  # falls through to None
+
+    def _driving_pose(self, robot_id: str):
+        """D-989 allowlist: the trip loop is the consumer that may drive on an auto-locate anchor."""
+        return getattr(self._poses, "driving_pose", self._poses.arbitrated_pose)(robot_id)
+
     async def tick(self) -> None:
         """One period (D-517 7): every open trip steps at once, each under its own lock and its own
         bounded robot calls. A robot still in its last step is left to finish and skips this
@@ -405,72 +369,3 @@ class TripRunner(TripAdmission, TripProgress, TripSteps, TripReplan):
         self.held_stops.pop(live.view["robot_id"], None)  # the halt's own stop is never a held arrival
         i = live.view["segment_index"]
         return await self.halts.halt_robot(live.view["robot_id"], live.arc(i).drive_mode == "lane", live.place(i))
-
-    # ---- helpers ------------------------------------------------------------------------
-
-    async def _call(self, value, code: Optional[str] = None):
-        """One bounded robot/provider call; with ``code`` a failure is that start refusal."""
-        try:
-            return await asyncio.wait_for(_maybe(value), self.config.port_timeout_s)
-        except _ROBOT_ERRORS as exc:
-            if code is None:
-                raise
-            raise TripError(422, code, {"error": _code(exc)}) from exc
-
-    def _graph_for(self, version):
-        active = self._store.active()
-        if active is None or active[0] != version:
-            raise TripError(422, "TRIP_MAP_CHANGED", {"map_version": active[0] if active else None})
-        return active[2]
-
-    async def map_pose(self, robot_id: str) -> Optional[MapPose]:
-        """The trip map pose (D-494 3) after one forced state read; None when it cannot be read."""
-        try:
-            if (refresh := getattr(self._poses, "refresh", None)) is not None:  # one forced state/odom read per tick (D-494 3)
-                await self._call(refresh(robot_id, force_rest=True, **self._after(self._poses, robot_id)))
-            self._unread.discard(robot_id)
-        except (HubError, OSError, httpx.TransportError):  # D-760 4/8: only no answer is an unread state
-            self._unread.add(robot_id)
-            if self._clock() - self._refresh_warned_at >= 30.0:
-                self._refresh_warned_at = self._clock()
-                _LOG.warning("state refresh for %s failed (repeats muted 30 s)", robot_id, exc_info=True)
-        try:
-            return await self._call(self._driving_pose(robot_id))
-        except Exception:  # a pose that cannot be read is no pose
-            _LOG.exception("map pose for %s failed", robot_id)  # falls through to None
-
-    def _driving_pose(self, robot_id: str):
-        """D-989 allowlist: the trip loop is the consumer that may drive on an auto-locate anchor."""
-        return getattr(self._poses, "driving_pose", self._poses.arbitrated_pose)(robot_id)
-
-    def _auto_locate_on(self, robot_id: str) -> bool:
-        check = getattr(self._poses, "auto_locate_enabled", None)
-        return check is not None and check(robot_id) is True
-
-    def _lock_for(self, robot_id: str) -> asyncio.Lock:
-        return self._locks.setdefault(robot_id, asyncio.Lock())
-
-    def _open(self, trip_id: str) -> LiveTrip:
-        live = self._find(trip_id)
-        if live is None:
-            if self._store.trip(trip_id) is None:
-                raise TripError(404, "TRIP_UNKNOWN")
-            raise TripError(409, "TRIP_NOT_RUNNING")
-        if not live.open:
-            raise TripError(409, "TRIP_NOT_RUNNING", {"state": live.view["state"]})
-        return live
-
-    def _describe(self, live: LiveTrip) -> None:
-        index = live.view["segment_index"]
-        live.view.update(current_edge=live.segments[index]["edge_id"], drive_mode=live.arc(index).drive_mode,
-                         next_place=live.place(index),
-                         next_action=STOP if live.view["hold"] else lane_action(live.graph, live.segments, index,
-                                                                                self._routing))
-
-    def _save(self, live: LiveTrip) -> None:
-        if not live.open:
-            live.view["detail"].pop("bend_candidate", None)
-            self.lease.close(live)  # D-541 7: DELETE after the halt
-            self.authority.forget(live.view["robot_id"], live.view["detail"].get("stop_sent") is True)  # MEDIUM-2
-        live.view["updated_at"] = self._clock()
-        self._store.put_trip(live.view)

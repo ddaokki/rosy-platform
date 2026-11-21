@@ -10,7 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 from core_common.protocol.schemas import NavigationState
-from core_features.navigation.manager import NavigationError, NavigationManager
+from core_features.navigation.manager import NavGoalSpec, NavigationError, NavigationManager
+from core_features.navigation.planned_path import PlannedPathScope
 from core_features.navigation.route import PASS, STOP, RoutePoint
 
 OPERATOR = {"Authorization": "Bearer rosy-dev-operator"}
@@ -49,6 +50,90 @@ def make(**kwargs):
     nav = NavigationManager(_Events(), _State(), None, SimpleNamespace(estop=False), **kwargs)
     nav.executor = Nav2()
     return nav, nav.executor
+
+
+@pytest.fixture
+def prepared_navigation():
+    now = [10.0]
+    nav, backend = make(lease_clock=lambda: now[0])
+    pose = SimpleNamespace(pose=SimpleNamespace(position=SimpleNamespace(x=0.745, y=-0.207)))
+    path = SimpleNamespace(poses=[pose])
+    sent = []
+    transport = [0, False, False]
+    backend.compute_navigation_path = lambda _spec, **_options: path
+    backend.send_native_path = lambda path, run, *, correlation_id: sent.append((path, run, correlation_id))
+    backend.path_controller_ready = lambda: True
+    backend.native_transport_snapshot = lambda: tuple(transport)
+    spec = NavGoalSpec(0.745, -0.207, math.pi)
+    return nav, backend, spec, path, sent, now, transport
+
+
+def test_prepared_path_consumes_once_and_sends_the_exact_path(prepared_navigation):
+    nav, backend, spec, path, sent, _, _ = prepared_navigation
+    scope = PlannedPathScope("operator", "attempt", ("approved-grid",))
+    plan = nav.prepare_path(spec, scope=scope, timeout_s=1)
+    assert plan.points == ((0.745, -0.207),)
+    assert nav.nav_state == NavigationState.IDLE and not backend.sent and not sent
+    token = nav.reserve_planned_goal(plan.plan_id, spec, scope=scope)
+    with pytest.raises(NavigationError, match="prepared navigation path"):
+        nav.reserve_planned_goal(plan.plan_id, spec, scope=scope)
+    with pytest.raises(NavigationError, match="reserved navigation path"):
+        nav.goal(NavGoalSpec(spec.x, spec.y, 0.0), correlation_id="attempt", lease_owner="operator", reservation=token)
+
+    with pytest.raises(NavigationError, match="reserved navigation path"):
+        nav.goal(spec, correlation_id="other-attempt", lease_owner="operator", reservation=token)
+    with pytest.raises(NavigationError, match="reserved navigation path"):
+        nav.goal(spec, correlation_id="attempt", lease_owner="other-operator", reservation=token)
+    path.poses[0].pose.position.x = 99.0
+    nav.goal(spec, correlation_id="attempt", lease_owner="operator", reservation=token)
+    assert not backend.sent
+    [(sent_path, run_id, correlation_id)] = sent
+    assert sent_path.poses[0].pose.position.x == 0.745
+    assert (run_id, correlation_id) == (nav.native.current.run_id, "attempt")
+    assert nav._handoff_run == run_id
+
+
+@pytest.mark.parametrize("change", ["scope", "owner", "transport", "executor", "age", "age_after_reserve", "cancel"])
+def test_prepared_path_rejects_changed_admission(prepared_navigation, change):
+    nav, backend, spec, _, sent, now, transport = prepared_navigation
+    scope = PlannedPathScope("operator", "attempt", ("approved-grid",))
+    plan = nav.prepare_path(spec, scope=scope, timeout_s=1)
+    if change == "scope":
+        scope = PlannedPathScope("operator", "attempt", ("other-grid",))
+    if change == "owner":
+        reservation = nav.reserve_goal()
+        nav.release_goal_reservation(reservation)
+    if change == "transport":
+        transport[0] += 1
+    if change == "executor":
+        nav.executor = Nav2()
+    if change == "cancel":
+        nav.cancel()
+    if change == "age":
+        now[0] += 5
+    if change == "age_after_reserve":
+        reservation = nav.reserve_planned_goal(plan.plan_id, spec, scope=scope)
+        now[0] += 5
+        with pytest.raises(NavigationError, match="reserved navigation path"):
+            nav.goal(spec, correlation_id="attempt", lease_owner="operator", reservation=reservation)
+        nav.release_goal_reservation(reservation)
+    else:
+        with pytest.raises(NavigationError, match="prepared navigation path"):
+            nav.reserve_planned_goal(plan.plan_id, spec, scope=scope)
+    assert not backend.sent and not sent
+
+
+def test_stop_during_planning_discards_the_result(prepared_navigation):
+    nav, backend, spec, path, sent, _, _ = prepared_navigation
+
+    def stopped(_spec, **_options):
+        nav.cancel()
+        return path
+
+    backend.compute_navigation_path = stopped
+    with pytest.raises(NavigationError, match="navigation changed while planning"):
+        nav.prepare_path(spec, scope=PlannedPathScope("operator", "attempt", ("grid",)), timeout_s=1)
+    assert not backend.sent and not sent
 
 
 def pts(spec):
@@ -354,11 +439,14 @@ def test_bridge_builds_through_poses_only_for_a_leg_with_pass_points(monkeypatch
         class Goal(Msg):
             pass
 
-    monkeypatch.setitem(sys.modules, "geometry_msgs", types.ModuleType("geometry_msgs"))
-    monkeypatch.setitem(sys.modules, "geometry_msgs.msg", types.SimpleNamespace(PoseStamped=Pose))
-    monkeypatch.setitem(sys.modules, "nav2_msgs", types.ModuleType("nav2_msgs"))
-    monkeypatch.setitem(sys.modules, "nav2_msgs.action",
-                        types.SimpleNamespace(NavigateThroughPoses=Through, NavigateToPose=ToPose))
+    geom = types.ModuleType("geometry_msgs")
+    geom.msg = types.SimpleNamespace(PoseStamped=Pose)
+    nav2 = types.ModuleType("nav2_msgs")
+    nav2.action = types.SimpleNamespace(NavigateThroughPoses=Through, NavigateToPose=ToPose)
+    monkeypatch.setitem(sys.modules, "geometry_msgs", geom)
+    monkeypatch.setitem(sys.modules, "geometry_msgs.msg", geom.msg)
+    monkeypatch.setitem(sys.modules, "nav2_msgs", nav2)
+    monkeypatch.setitem(sys.modules, "nav2_msgs.action", nav2.action)
     sys.modules.pop("core.bridge.nav_goal", None)
     # test_bridge_timers imports ros_bridge against its permissive stubs, which
     # imports this module and leaves the parent package attribute bound to that
@@ -376,3 +464,5 @@ def test_bridge_builds_through_poses_only_for_a_leg_with_pass_points(monkeypatch
     assert through and isinstance(goal, Through.Goal)
     assert [p.pose.position.x for p in goal.poses] == [1, 2, 3] and goal.poses[0].header.frame_id == "map"
     sys.modules.pop("core.bridge.nav_goal", None)
+    if hasattr(core.bridge, "nav_goal"):
+        delattr(core.bridge, "nav_goal")

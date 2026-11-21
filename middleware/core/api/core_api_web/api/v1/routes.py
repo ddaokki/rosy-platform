@@ -15,6 +15,7 @@ from core_api_web.api.v1.common import admin, enter_navigation_mode, operator, v
 from core_api_web.api.v1.control import control_router
 from core_api_web.api.v1.docking import docking_router
 from core_api_web.api.v1.station_docking import station_docking_router
+from core_api_web.api.v1.account_receiver import account_receiver_router
 from core_api_web.api.v1.fleet_link import fleet_link_router
 from core_api_web.api.v1.host import host_router
 from core_api_web.api.v1.intent import intent_router
@@ -25,6 +26,7 @@ from core_api_web.api.v1.line_follow import line_follow_router
 from core_api_web.api.v1.localization import localization_router
 from core_api_web.api.v1.navigation import navigation_router, slam_router
 from core_api_web.api.v1.navigation_approval import navigation_approval_router
+from core_api_web.api.v1.slam_fallback import slam_fallback_router
 from core_api_web.api.v1.peers import peers_router
 from core_api_web.api.v1.recordings import recordings_router
 from core_api_web.api.v1.observability import (
@@ -60,6 +62,7 @@ __all__ = [
     "station_docking_router",
     "enter_navigation_mode",
     "events_router",
+    "account_receiver_router",
     "fleet_link_router",
     "host_router",
     "intent_router",
@@ -71,6 +74,7 @@ __all__ = [
     "motion_router",
     "motors_router",
     "navigation_approval_router",
+    "slam_fallback_router",
     "navigation_router",
     "peers_router",
     "operator",

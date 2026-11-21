@@ -5,10 +5,11 @@ from __future__ import annotations
 import logging
 import math
 import threading
+import time
 from typing import Callable, Optional
 
-import time
-
+from core_common.domain.localization import normalize_map_id, odom_position_jump
+from core_common.sensor_store import SensorStore
 from core_common.protocol.evidence import CHANNEL_STALE_AFTER_S, judge
 from core_common.protocol.state_components import BATTERY_ESTOP_SOURCES
 from core_common.protocol.schemas import (
@@ -33,29 +34,6 @@ from core_common.protocol.schemas import (
 
 log = logging.getLogger(__name__)
 
-#: D-758 0: one odom step beyond this many metres plus ODOM_JUMP_MPS * dt is a discontinuity (the
-#: line-follow PoseTrail's 0.02 + 0.2 dt, recovery/lane_return.py), so the odom epoch moves.
-ODOM_JUMP_M, ODOM_JUMP_MPS = 0.02, 0.2
-
-
-def _as_map_id(value) -> Optional[str]:
-    """MAP-001 map id, normalised to a string or nothing.
-
-    `navigation.map_id: 42` in YAML parses as an int, and every consumer here
-    treats the id as a string: the swarm map guard compares it (so a non-string
-    never matches and the formation silently stops issuing goals), and the
-    leader pose stream declares it `Optional[str]` (so pydantic raises and the
-    socket closes on connect, with the handler's bare except hiding why). A
-    scalar the operator typed becomes its text; anything else is not an id.
-    """
-    if isinstance(value, str):
-        return value or None
-    if isinstance(value, bool) or value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return str(value)
-    return None
-
 
 class StateManager:
     def __init__(self, robot_id: str, clock=time.time, stale_after_s=None,
@@ -74,6 +52,7 @@ class StateManager:
             for channel, value in stale_after_s.items():
                 self._stale_after_s[str(channel)] = float(value)
         self._lock = threading.Lock()
+        self.map_grid_gate = threading.RLock()
         self._seq = 0
         self._received: dict[str, float] = {}
         self._mode: RobotMode = RobotMode.IDLE
@@ -99,10 +78,13 @@ class StateManager:
         self._power = PowerStatus()
         self._line_follow = LineFollowStatus()
         self._traffic_policy = TrafficPolicyStatus()
-        self._map_id: Optional[str] = None
+        self._map_id = self._map_grid_id = None  # Optional[str]; grid: content id of the grid /map delivered
+        self._map_grid_update = None
         self._diagnostics: dict[str, HealthState] = {}
         self._errors: list[str] = []
-        self._sensors: dict[str, dict] = {}
+        self._sensors = SensorStore()  # set_sensor(key, dict), set_sensor_lazy(key, provider), get_sensor(s)
+        self.set_sensor, self.set_sensor_lazy = self._sensors.set, self._sensors.set_lazy
+        self.get_sensors, self.get_sensor = self._sensors.all, self._sensors.get
         self._hitl_requested: bool = False
         self._capabilities_degraded: list[str] = []
         self._activity_provider: Optional[Callable[[], Optional[dict]]] = None
@@ -111,6 +93,7 @@ class StateManager:
         self._localization_provider: Optional[Callable[[], object]] = None
         self._trip_lease_provider: Optional[Callable[[], tuple]] = None
         self._peers_provider: Optional[Callable[[], list]] = None
+        self.slam_fallback_provider: Optional[Callable[[], Optional[dict]]] = None  # SLAM fallback block, lock-free read
 
     def set_localization_provider(self, provider: Optional[Callable[[], object]]) -> None:
         """D-395 P2-1: read live, so the stale timeout and the odom frame flag apply."""
@@ -250,7 +233,7 @@ class StateManager:
                 return None
             prev, (prev_frame, prev_ns) = self._odom_pose, self._odom_source
             if prev is not None and (
-                    math.hypot(x - prev.x, y - prev.y) > ODOM_JUMP_M + ODOM_JUMP_MPS * (mono - self._odom_mono)
+                    odom_position_jump(x - prev.x, y - prev.y, mono - self._odom_mono)
                     or None not in (frame, prev_frame) and frame != prev_frame
                     or None not in (source_stamp_ns, prev_ns) and source_stamp_ns < prev_ns):
                 self._odom_epoch += 1
@@ -271,9 +254,10 @@ class StateManager:
         finally:
             self._lock.release()
 
-    def set_velocity(self, linear: float, angular: float) -> None:
+    def set_velocity(self, linear: float, angular: float, *, sampled_at: Optional[float] = None) -> None:
         with self._lock:
             self._velocity = Velocity(linear=linear, angular=angular)
+            self._velocity_sampled_at = sampled_at
             self._mark("velocity")
 
     def set_battery(self, percent: Optional[float], voltage: Optional[float] = None) -> None:
@@ -298,12 +282,28 @@ class StateManager:
         with self._lock:
             self._swarm = status
 
-    def set_map_id(self, map_id) -> None:
-        with self._lock:
-            normalised = _as_map_id(map_id)
+    def set_map_id(self, map_id, grid_id: Optional[str] = None) -> None:
+        with self.map_grid_gate, self._lock:
+            normalised = normalize_map_id(map_id)
             if normalised != self._map_id:
                 self._odom_write_token = object()
-            self._map_id = normalised
+            if grid_id and grid_id != self._map_grid_id:
+                self._map_grid_update = object()
+            self._map_id, self._map_grid_id = normalised, grid_id or self._map_grid_id  # save_map: same grid
+
+    def invalidate_map_grid(self) -> object:
+        with self.map_grid_gate, self._lock:
+            self._map_grid_id = None
+            self._map_grid_update = object()
+            return self._map_grid_update
+
+    @property
+    def map_grid_id(self) -> Optional[str]:
+        return self.map_grid_context()[0]
+
+    def map_grid_context(self):
+        with self._lock:
+            return self._map_grid_id, self._map_grid_update
 
     @property
     def map_id(self) -> Optional[str]:
@@ -334,19 +334,6 @@ class StateManager:
         with self._lock:
             self._docking = status
             self._mark("docking")
-
-    def set_sensor(self, key: str, data: dict) -> None:
-        with self._lock:
-            self._sensors[key] = data
-
-    def get_sensors(self) -> dict:
-        with self._lock:
-            return {k: dict(v) for k, v in self._sensors.items()}
-
-    def get_sensor(self, key: str) -> Optional[dict]:
-        with self._lock:
-            data = self._sensors.get(key)
-            return dict(data) if data else None
 
     def has_received(self, channel: str) -> bool:
         """True once any sample arrived on `channel` (no seq bump)."""
@@ -392,8 +379,7 @@ class StateManager:
                 if type(exc).__name__ != self._safety_policy_error:
                     self._safety_policy_error = type(exc).__name__
                     log.warning("safety_policy block unavailable: %s: %s", type(exc).__name__, exc)
-        localization_provider = self._localization_provider
-        localization = localization_provider() if localization_provider is not None else None
+        localization = self._localization_provider() if self._localization_provider is not None else None
         trip_lease_provider = self._trip_lease_provider
         trip_lease, trip_lease_ended = (trip_lease_provider() if trip_lease_provider is not None
                                         else (None, None))
@@ -414,6 +400,7 @@ class StateManager:
                     received_at=self._received.get(channel),
                     now=now,
                     stale_after_s=stale,
+                    sampled_at=getattr(self, "_velocity_sampled_at", None) if channel == "velocity" else None,
                 )
                 for channel, stale in self._stale_after_s.items()
             }
@@ -422,9 +409,9 @@ class StateManager:
                 online=True,
                 mode=self._mode,
                 navigation=self._navigation,
-                map_id=self._map_id,
+                map_id=self._map_id, map_grid_id=self._map_grid_id,
                 peers=peers,
-                pose=self._pose.model_copy(),
+                pose=self._pose.model_copy(), pose_frame=self._pose_frame,
                 velocity=self._velocity.model_copy(),
                 battery=self._battery.model_copy(),
                 battery_status=self._battery_status.model_copy(),
@@ -442,6 +429,7 @@ class StateManager:
                 capabilities_degraded=list(self._capabilities_degraded),
                 activity=activity,
                 safety_policy=safety_policy,
+                slam_fallback=self.slam_fallback_provider() if self.slam_fallback_provider else None,
                 localization=localization,
                 odom_pose=self._odom_pose,
                 trip_lease=trip_lease,
