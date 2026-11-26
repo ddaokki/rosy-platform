@@ -117,7 +117,7 @@ def test_between_steps_only_the_lease_is_renewed():
     runner._renew_lease = no_motion_bound
     _ticks(runner, ports, n=40)                          # 20 s with no trip: the job's gap
     assert sent == [] and ports.goals == []
-    assert len(ports.lease.puts) > 30 and {p["lease_id"] for p in ports.lease.puts} == {lease["lease_id"]}
+    assert 6 <= len(ports.lease.puts) <= 8 and {p["lease_id"] for p in ports.lease.puts} == {lease["lease_id"]}
     assert all(p["job_id"] == JOB for p in ports.lease.puts)
     assert ports.lease.lease is not None and lease["state"] == "held"
 
@@ -260,7 +260,7 @@ def test_a_jobs_durable_robot_claim_holds_the_robot_without_its_lease(owner_kind
 def test_loss_between_steps_calls_the_incident_path_once_and_keeps_the_hold():
     runner, _, ports, lost, lease = _held()
     ports.lease.end("taken_over", "pilot")
-    _ticks(runner, ports, n=3)
+    _ticks(runner, ports, n=6)
     assert lost == [(JOB, {"lease_reason": "taken_over", "lease_by": "pilot"})]
     assert lease["state"] == "lost" and runner.lease.job_of(R) == JOB
     puts = len(ports.lease.puts)
@@ -284,7 +284,7 @@ def test_loss_during_a_step_ends_the_trip_lease_lost_and_tells_the_job():
     _plan(store, ports, "east:fwd", 0.5, "SE", plan_id="p1")
     _do(runner, runner.start("p1", "kim", job_id=JOB))
     ports.lease.end("expired", "core")
-    _ticks(runner, ports, n=2)
+    _ticks(runner, ports, n=6)
     assert runner.view("p1")["state"] == "stopped" and runner.view("p1")["reason"] == "lease_lost"
     assert lost == [(JOB, {"lease_reason": "expired", "lease_by": "core"})]
     assert runner.lease.job_of(R) == JOB

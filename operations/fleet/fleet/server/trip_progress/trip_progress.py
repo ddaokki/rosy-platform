@@ -14,6 +14,7 @@ from fleet.server.named_stop_map_pose import precision_map_pose
 from fleet.routing.cost import STOP
 from fleet.server.trip_laps import hold_back_m
 from fleet.server.trip_live import LiveTrip
+from fleet.swarm.transport import RobotApiError
 
 #: D-495 1: CORE is executing a junction manoeuvre; a new instruction would abort it. CORE's own
 #: ``recovery/junction/gate.py`` ``MANEUVER`` (incl. D-507 4 ``approaching``); test_trip_runner pins both.
@@ -96,7 +97,13 @@ class TripProgress:
         binding_id = detail.get("precision_binding_id") or detail.get("nav2_binding_id")
         if binding_id is None:
             return await self.map_pose(robot_id)
-        pose = await precision_map_pose(self, robot_id, (live.view["map_version"], binding_id))
+        try:
+            pose = await precision_map_pose(self, robot_id, (live.view["map_version"], binding_id))
+        except RobotApiError as exc:
+            if exc.status != 429:
+                raise
+            self._unread.add(robot_id)
+            return None
         if pose is not None:
             self._unread.discard(robot_id)
         return pose

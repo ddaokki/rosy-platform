@@ -198,12 +198,14 @@ def test_open_renew_release():
     assert ports.lease.puts == [{"lease_id": lease_id, "trip_id": "p1", "holder": "site-a",
                                  "operator_name": "bob", "ttl_s": 8.0}]  # D-760 1
     _ticks(runner, ports, 4)
-    assert len(ports.lease.puts) == 5 and {body["lease_id"] for body in ports.lease.puts} == {lease_id}
+    assert len(ports.lease.puts) == 1  # no redundant renew within the first 2 seconds of an 8 s lease
+    _ticks(runner, ports, 2)
+    assert len(ports.lease.puts) == 2 and {body["lease_id"] for body in ports.lease.puts} == {lease_id}
     _do(runner, runner.cancel("p1", "bob"))
     assert ports.lease.deletes == [(lease_id, 1)]  # after the halt went out
     assert runner.view("p1")["lease"]["state"] == "released"
     _ticks(runner, ports, 2)
-    assert len(ports.lease.puts) == 5  # nothing renews a closed trip
+    assert len(ports.lease.puts) == 2  # nothing renews a closed trip
 
 
 def test_an_arrived_trip_releases_its_lease():
@@ -261,7 +263,7 @@ def test_renewed_false_is_a_lost_lease_core_restarted():
     _start(runner, store, ports)
     _ticks(runner, ports)
     ports.lease.restart()  # CORE restarted: memory only, so the renew opens a fresh lease
-    _ticks(runner, ports)
+    _ticks(runner, ports, dt=2.5)  # next scheduled renew (3 s after the initial open)
     view = _lost(runner, ports)
     assert view["detail"]["lease_reason"] == "core_restarted" and view["lease"]["state"] == "lost"
     assert ports.lease.lease is None  # the lease that renew opened by accident is released
@@ -274,7 +276,7 @@ def test_an_ended_lease_ends_the_trip_with_cores_reason(reason):
     _ticks(runner, ports)
     ports.lease.end(reason, by="kim-tablet")
     sent = len(ports.sent)
-    _ticks(runner, ports)
+    _ticks(runner, ports, dt=2.5)
     view = _lost(runner, ports)
     assert (view["detail"]["lease_reason"], view["detail"]["lease_by"]) == (reason, "kim-tablet")
     assert len(ports.sent) == sent and ports.goals == []  # no instruction after the loss
@@ -297,7 +299,7 @@ def test_a_step_in_flight_when_the_lease_is_lost_sends_nothing_more():
         ports.now += 0.5
         await runner.tick()  # this step waits on its pose, holding the robot lock
         ports.lease.end("taken_over", by="kim-tablet")
-        ports.now += 0.5
+        ports.now += 2.0  # the next scheduled renew, with the pose step still in flight
         await runner.tick()  # the renew finds the loss while that step is in flight
         for _ in range(5):
             await asyncio.sleep(0)
@@ -314,7 +316,7 @@ def test_another_lease_on_the_robot_ends_the_trip():
     runner, store, ports = _setup()
     _start(runner, store, ports)
     ports.lease.lease = {"lease_id": "someone-else"}
-    _ticks(runner, ports)
+    _ticks(runner, ports, dt=3.0)
     assert _lost(runner, ports)["detail"]["lease_reason"] == "leased"
 
 

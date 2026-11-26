@@ -5,6 +5,7 @@ import math
 from core_common.protocol.evidence import STALE_POSE_S
 from fleet.localization.map_binding import bound_pose
 from fleet.server.trip_ports import TripError
+from fleet.swarm.transport import RobotApiError
 from rosy.world.state.projections.map_pose import LOCALIZED, MapPose
 from rosy.world.state.projections.map_pose_samples import odom_from_snapshot, parse_utc
 
@@ -14,14 +15,19 @@ def commissioned_stop(graph, target):
     return stop if stop is not None and stop.precision_stop is not None else None
 
 
-async def read_precision_pose(runner, robot_id, site_version, binding_id=None):
+async def read_precision_pose(runner, robot_id, site_version, binding_id=None, *, polling=False):
     active = runner._store.active()
-    reader = runner.named_stop_state or runner._robot_state
+    reader = getattr(runner, "named_stop_pose_state", None) if polling else None
+    reader = reader or runner.named_stop_state or runner._robot_state
     if active is None or active[0] != site_version or reader is None:
         return None
     try:
         state = await runner._call(reader(robot_id), "TRIP_POSE_UNTRUSTED")
-    except (KeyError, TripError):
+    except TripError as exc:
+        if polling and isinstance(exc.__cause__, RobotApiError) and exc.__cause__.status == 429:
+            raise exc.__cause__
+        return None
+    except KeyError:
         return None
     current = runner._store.active()
     if current is None or current[0] != site_version:
@@ -59,7 +65,7 @@ def fresh_native_slam(state, now):
 
 
 async def precision_map_pose(runner, robot_id, scope):
-    bound = await read_precision_pose(runner, robot_id, *scope)
+    bound = await read_precision_pose(runner, robot_id, *scope, polling=True)
     return bound[0] if bound is not None else None
 
 

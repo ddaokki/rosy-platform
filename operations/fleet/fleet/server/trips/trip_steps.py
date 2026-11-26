@@ -91,6 +91,8 @@ class TripSteps:
         try:
             pose = await self._progress_pose(live, robot_id)
         except RobotApiError as exc:  # D-760 8 review: the robot answered the state read, with an error
+            if exc.status == 429 and await self._link_wait(live, "RATE_LIMITED"):
+                return
             return await self._stop(live, "failed", exc.code, {"status": exc.status})
         if not live.open:
             return
@@ -256,6 +258,8 @@ class TripSteps:
             await self._stop(live, "failed", exc.code, exc.detail)
             return
         except RobotApiError as exc:
+            if exc.status == 429 and await self._link_wait(live, "RATE_LIMITED"):
+                return
             lane = live.segment_is_lane(live.view["segment_index"])
             code = "TRIP_ROBOT_JUNCTION_UNSUPPORTED" if lane and exc.status == 404 else exc.code
             await self._stop(live, "failed", code, {"status": exc.status})

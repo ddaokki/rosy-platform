@@ -5706,3 +5706,11 @@
 - gate 변화: 없음
 - 결정: 2026-11-26 지도 패널 결정 1 (가) 서버 지도 기록 정본(사용자 승인)
 - 교훈: 없음
+
+## 2026-11-27 · uncommitted · Fleet trip 429 백오프와 기존 취소 복구
+
+- 변경: Retry-After를 RobotApiError에 보존하고 shared state의 429 재시도 시각을 공유한다. trip lease는 ttl/3으로 갱신하며 429는 실제 TTL 만료 전까지 백오프한다. precision pose 폴링은 기존 numbered state를 공유하고 정지 증거는 직접 읽는다. 반복 trip cancel·로봇 cancel/cancel-all에서 닫힌 trip의 미확인 halt·정렬 stop을 다시 확인한다.
+- 증거: 변경 Python 문법 컴파일, 기존 가상환경 제품 모듈 6개 import, diff 확인. 시험 코드를 추가·조정했으며 사용자 지시에 따라 pytest·시험 함수·실물 접속은 미실행. [조사·요청 수·남은 제한](../../docs/validation/fleet-drive-robustness-2026-11-27/result.md).
+- gate 변화: 없음. safety 파일·CORE·공개 API 무수정. 콘솔 포함 300회/분 초과 가능성과 safety 소유 `_uncertain_motion` 정산 부재는 남아 있다.
+- 결정: 기존 D-541/D-760 정지·만료·증거 조건 유지. 새 계약은 만들지 않았다.
+- 교훈: 실행으로 해결을 확인하지 않아 확정 해결 교훈은 기록하지 않았다.

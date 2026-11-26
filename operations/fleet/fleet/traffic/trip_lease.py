@@ -4,8 +4,8 @@ Off (the default until both robots run a CORE with the lease): no lease, trips r
 On: a trip starts only on a robot whose capabilities report ``trip_lease`` (else
 ``TRIP_LEASE_UNSUPPORTED``) and only after ``PUT /trip-lease`` opened a lease under a new
 ``lease_id`` (a uuid, never reused). The PUT goes with the robot's REST token, which must be
-Fleet's own (D-541 1; app.py refuses the console token). Each period the lease is renewed from
-its own in-flight slot, as ``trip_authority`` sends. The lease is lost, and the trip ends
+Fleet's own (D-541 1; app.py refuses the console token). Renew at ttl/3 from its own in-flight
+slot; a 429 defers the next attempt without changing the last confirmation. The lease is lost, and the trip ends
 ``stopped`` / ``lease_lost`` and is never opened again, on: a renew CORE refuses (404 ended:
 takeover, expiry, mode left, E-stop; 409 another lease), ``renewed: false`` (CORE restarted, so
 the renew opened a fresh lease, which is released at once), or no confirmed renew for ``ttl_s``
@@ -27,6 +27,7 @@ from types import SimpleNamespace
 from core_common.protocol.trip_lease import MAX_TTL_S, MIN_TTL_S
 from fleet.server.trip_ports import TripError
 from fleet.swarm.transport import RobotApiError
+from fleet.swarm.transport_helpers import rate_limit_delay
 
 _LOG = logging.getLogger(__name__)
 HELD, LOST, RELEASED = "held", "lost", "released"
@@ -51,6 +52,7 @@ class TripLease:
         self.required, self.holder, self.ttl_s = required, holder, float(ttl_s)
         self._inflight: dict[str, asyncio.Future] = {}
         self._releasing: dict[str, asyncio.Future] = {}
+        self._retry: dict[str, tuple[float, int]] = {}  # lease id -> next attempt, consecutive 429s
         self.jobs: dict[str, SimpleNamespace] = {}  # robot id -> its job's hold (open=True, job=True, view)
 
     def job_of(self, robot_id: str):  # the job holding this robot: its hold here, else its durable claim
@@ -117,14 +119,28 @@ class TripLease:
             task = self._inflight.get(robot_id)
             if self._clock() - lease["renewed_at"] >= self.ttl_s:
                 self._inflight[robot_id] = asyncio.ensure_future(self.lose(live, "renew_timeout"))
-            elif task is None or task.done():
+            elif ((task is None or task.done())
+                  and self._clock() >= self._retry.get(lease["lease_id"], (0, 0))[0]
+                  and self._clock() - lease["renewed_at"] >= self.ttl_s / 3):
                 self._inflight[robot_id] = asyncio.ensure_future(self._renew(live))
 
     async def _renew(self, live) -> None:
         lease, robot_id, sent = live.view["lease"], live.view["robot_id"], self._clock()
+        remaining = self.ttl_s - (sent - lease["renewed_at"])
+        if not live.open or lease["state"] != HELD:
+            return
+        if remaining <= 0:
+            await self.lose(live, "renew_timeout")
+            return
         try:
-            answer = await self._put(robot_id, self._body(lease["lease_id"], live.view))
+            answer = await asyncio.wait_for(self._put(robot_id, self._body(lease["lease_id"], live.view)), remaining)
         except RobotApiError as exc:
+            if lease["state"] != HELD:
+                return
+            if exc.status == 429:
+                failures = self._retry.get(lease["lease_id"], (0, 0))[1]
+                self._retry[lease["lease_id"]] = (self._clock() + rate_limit_delay(exc, failures), failures + 1)
+                return  # only the confirmed-renew deadline may end a rate-limited lease
             if exc.status >= 500:
                 return  # CORE did not judge it; the ttl rule decides
             ended = (exc.detail or {}).get("ended") or {}
@@ -137,14 +153,18 @@ class TripLease:
         if answer.get("renewed") is False:  # CORE restarted: this PUT opened a lease nobody holds
             self._release_later(robot_id, lease["lease_id"])
             await self.lose(live, "core_restarted")
+        elif lease["state"] == HELD and self._clock() - lease["renewed_at"] >= self.ttl_s:
+            await self.lose(live, "renew_timeout")
         elif lease["state"] == HELD:
             lease["renewed_at"] = sent
+            self._retry.pop(lease["lease_id"], None)
 
     async def lose(self, live, reason: str, by: str | None = None) -> None:
         lease = live.view["lease"]
         if lease["state"] != HELD:
             return
         lease.update(state=LOST, reason=reason)
+        self._retry.pop(lease["lease_id"], None)
         detail = {"lease_reason": reason, **({"lease_by": by} if by else {})}
         if self._on_lost is not None and not getattr(live, "job", False):
             await self._on_lost(live, detail)
@@ -162,6 +182,7 @@ class TripLease:
         lease = live.view.get("lease")
         if lease and lease["state"] == HELD and lease is not self._job_lease(live.view["robot_id"]):
             lease["state"] = RELEASED
+            self._retry.pop(lease["lease_id"], None)
             self._release_later(live.view["robot_id"], lease["lease_id"])
 
     def _release_later(self, robot_id: str, lease_id: str) -> None:
@@ -172,6 +193,7 @@ class TripLease:
             await self.delete(robot_id, lease_id)
 
     async def delete(self, robot_id: str, lease_id: str) -> None:
+        self._retry.pop(lease_id, None)
         try:
             await asyncio.wait_for(self._port.trip_lease_release(robot_id, lease_id), self._timeout_s)
         except Exception as exc:  # noqa: BLE001 — already ended (404) or unreachable: CORE's expiry ends it

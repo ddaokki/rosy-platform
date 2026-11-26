@@ -29,6 +29,7 @@ from rosy.world.state.projections.map_pose import (
 )
 from rosy.world.state.projections.map_pose_samples import stationary_pin_pose as _tracker_stationary_pin
 from fleet.swarm.transport import RobotApiError
+from fleet.swarm.transport_helpers import rate_limit_delay
 
 #: `refresh` (hub snapshot when fresh, else REST) shares a read that started less than this ago.
 REFRESH_FRESH_S = 0.2
@@ -69,6 +70,7 @@ class MapPoseService:
         self._refreshing: dict[tuple[str, bool], tuple[asyncio.Future, int]] = {}
         self._kept: dict[tuple[str, bool], tuple[float, int, tuple]] = {}
         self._numbers: dict[tuple[str, bool], int] = {}
+        self._limited: dict[tuple[str, bool], tuple] = {}
         from fleet.server.map_pose_scope import MapPoseScopes
         self._source_scopes = MapPoseScopes(self)
         self._offline_pins = offline_pins if offline_pins is not None else OfflinePinStore()
@@ -127,6 +129,8 @@ class MapPoseService:
             del self._trackers[gone]
         for key in [key for key in self._kept if key[0] not in roster]:   # and its kept reads
             del self._kept[key]
+        for key in [key for key in self._limited if key[0] not in roster]:
+            del self._limited[key]
         if robot_id not in roster:
             return None
         tracker = self._trackers.get(robot_id)
@@ -338,6 +342,14 @@ class MapPoseService:
 
     async def _read(self, key: tuple[str, bool], gather, max_age_s: float, after: int, with_source=False):
         while True:
+            limited = self._limited.get(key)
+            if limited is not None:
+                error, retry_at, _failures, client, generation = limited
+                current = self._client_identity(key[0]) if self._client_identity else None
+                if client is not current or generation != self._source_scopes.generation(key[0]):
+                    self._limited.pop(key, None)
+                elif self._clock() < retry_at:
+                    raise error.with_traceback(None)
             kept = self._kept.get(key)
             if kept is not None and kept[1] > after and 0 <= self._clock() - kept[0] <= max_age_s:
                 try:
@@ -358,12 +370,24 @@ class MapPoseService:
     async def _fetch(self, key: tuple[str, bool], gather, started: float, number: int) -> tuple:
         generation = self._source_scopes.generation(key[0])
         receipt = None
-        if key[1] and self._client_identity is not None:
-            from fleet.server.map_state_read import StateSourceRead
-            state, receipt = await StateSourceRead.capture(self._client_identity(key[0]),
-                generation=generation, number=number, started_mono=started)
-        else:
-            state = await gather(key[0])
+        client = self._client_identity(key[0]) if self._client_identity else None
+        try:
+            if key[1] and self._client_identity is not None:
+                from fleet.server.map_state_read import StateSourceRead
+                state, receipt = await StateSourceRead.capture(client,
+                    generation=generation, number=number, started_mono=started)
+            else:
+                state = await gather(key[0])
+        except Exception as exc:
+            self._kept.pop(key, None)
+            if isinstance(exc, RobotApiError) and exc.status == 429:
+                failures = self._limited.get(key, (None, None, 0))[2]
+                self._limited[key] = (exc, self._clock() + rate_limit_delay(exc, failures),
+                                      failures + 1, client, generation)
+            else:
+                self._limited.pop(key, None)
+            raise
+        self._limited.pop(key, None)
         pair = (state, receipt)
         if self._source_scopes.unqualified(key[0], generation):
             self.observe_state(key[0], state)    # once per read: odom_stamp stays the snapshot's own

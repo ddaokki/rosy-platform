@@ -10,13 +10,15 @@ from fleet.swarm.api.types import Point
 class RobotApiError(Exception):
     """로봇이 4xx/5xx 를 돌려줬다. `code` 는 ERR-101 본문의 것, 없으면 `HTTP_<status>`."""
 
-    def __init__(self, robot_id: str, status: int, code: str, message: str, detail: Optional[dict] = None) -> None:
+    def __init__(self, robot_id: str, status: int, code: str, message: str, detail: Optional[dict] = None,
+                 *, retry_after_s: float | None = None) -> None:
         super().__init__(f"{robot_id}: {code} ({status}) {message}")
         self.robot_id = robot_id
         self.status = status
         self.code = code
         self.message = message
         self.detail = detail  # ERR-101 ``detail`` when it is an object (D-541: why a trip lease ended)
+        self.retry_after_s = retry_after_s
 
 class ReferenceSink(Protocol):
     async def send(self, frame: str) -> None: ...

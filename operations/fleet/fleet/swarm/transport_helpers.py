@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Awaitable, Callable, Optional
 from urllib.parse import urlsplit
 
@@ -12,6 +15,35 @@ from pydantic import ValidationError
 from core_common.protocol.localization import CandidateReport
 from core_common.protocol.schemas import LineStuckPrecondition
 from fleet.swarm.api.ports import RobotApiError
+
+
+def _seconds(value) -> float | None:
+    try:
+        seconds = float(value) if not isinstance(value, bool) else -1.0
+        return seconds if math.isfinite(seconds) and seconds >= 0 else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def rate_limit_delay(error: RobotApiError, failures: int = 0) -> float:
+    """A shared read/lease retries later; a refusal never advances its evidence or TTL."""
+    wait = _seconds(error.retry_after_s)
+    if wait is None:
+        wait = _seconds((error.detail or {}).get("retry_after_s"))
+    return max(0.25, wait) if wait is not None else min(2.0, 0.25 * 2 ** min(failures, 3))
+
+
+def _retry_after(resp: httpx.Response, detail) -> float | None:
+    value = resp.headers.get("Retry-After")
+    seconds = _seconds(value)
+    if seconds is None and value:
+        try:
+            end = parsedate_to_datetime(value)
+            start = parsedate_to_datetime(resp.headers["Date"]) if "Date" in resp.headers else datetime.now(timezone.utc)
+            seconds = max(0.0, (end - start).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return seconds if seconds is not None else _seconds((detail or {}).get("retry_after_s"))
 
 
 def _as_text(frame) -> Optional[str]:
@@ -91,7 +123,8 @@ def check_response(robot_id: str, resp: httpx.Response) -> dict:
         detail = err.get("detail") if isinstance(err.get("detail"), dict) else None
     except (ValueError, AttributeError):
         pass
-    raise RobotApiError(robot_id, resp.status_code, code, message, detail)
+    raise RobotApiError(robot_id, resp.status_code, code, message, detail,
+                        retry_after_s=_retry_after(resp, detail) if resp.status_code == 429 else None)
 
 
 async def build_stuck_decision_body(

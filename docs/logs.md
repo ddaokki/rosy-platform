@@ -15156,3 +15156,11 @@ osy-d395-s1d\`.
 - gate 변화: 없음.
 - 결정: Proposed. 기존 분야별 승인 절차 유지.
 - 교훈: 없음.
+
+## 2026-11-27 · uncommitted · Fleet 운행 429·재시작 의존 상태 조사
+
+- 변경: [Fleet 운행 조사](validation/fleet-drive-robustness-2026-11-27/result.md)에 신원 300회/60초 제한, 코드 주기별 요청량, 취소 복구와 safety 수정 제한을 기록했다.
+- 증거: HEAD 116e682a4f와 로컬 소스 조사. Python 문법·제품 import·diff만 확인했고 pytest·실물·성능 측정은 미실행이다.
+- gate 변화: 없음.
+- 결정: API/ADR 추가 없음. 요청량 전체 보장과 safety 소유 uncertainty 정산은 후속 검토로 남긴다.
+- 교훈: 확정 해결 증거 없음.

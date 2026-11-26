@@ -92,6 +92,7 @@ class TripRunner(TripRunnerHelpers, TripAdmission, TripProgress, TripSteps, Trip
         self._goal, self._route, self._cancel_goal = goal, route, cancel_goal
         self.navigation_readback = None
         self.named_stop_state = None
+        self.named_stop_pose_state = None
         self.confirm_named_precision = None
         self.check_named_correction = None
         self.auto_named_correction = None
@@ -309,7 +310,11 @@ class TripRunner(TripRunnerHelpers, TripAdmission, TripProgress, TripSteps, Trip
         """Immediate: no wait for a tick in flight (that tick halts again if its send lands after)."""
         previous = self.view(trip_id)
         if previous is not None and previous["state"] == "canceled":
+            if halt_unconfirmed(previous.get("detail")):
+                return await self.retry_halt(trip_id)
             return previous
+        if previous is not None and previous["state"] in ("stopped", "failed") and halt_unconfirmed(previous.get("detail")):
+            return await self.retry_halt(trip_id)
         live = self._open(trip_id)
         live.view.update(state="canceled", reason=reason)
         live.view["detail"]["canceled_by"] = principal_id
@@ -336,14 +341,14 @@ class TripRunner(TripRunnerHelpers, TripAdmission, TripProgress, TripSteps, Trip
                 self._save(live)
                 return live.view
         trip = self._store.trip(trip_id)
-        if trip is not None and trip.get("state") in ("canceled", "stopped") and halt_unconfirmed(trip.get("detail")):
+        if trip is not None and trip.get("state") in ("canceled", "stopped", "failed") and halt_unconfirmed(trip.get("detail")):
             robot_id = trip["robot_id"]
             async with self._lock_for(robot_id):
                 current = self._live.get(robot_id)
                 if current is not None and current.view.get("trip_id") != trip_id:
                     return {"error": "TRIP_NOT_RUNNING"}
                 trip = self._store.trip(trip_id)
-                if trip is None or trip.get("state") not in ("canceled", "stopped"):
+                if trip is None or trip.get("state") not in ("canceled", "stopped", "failed"):
                     return {"error": "TRIP_NOT_RUNNING"}
                 detail = dict(trip.get("detail") or {})
                 if not halt_unconfirmed(detail):
@@ -439,9 +444,13 @@ class TripRunner(TripRunnerHelpers, TripAdmission, TripProgress, TripSteps, Trip
     async def cancel_robot(self, robot_id: str, reason: str) -> None:
         """The robot's trip ends canceled (``trip_guard``: an operator turned line-follow OFF)."""
         self._start_cancels[robot_id] = self._start_cancels.get(robot_id, 0) + 1
+        if robot_id in self.aligning_robots():
+            await self.halt_aligning([robot_id])
         live = self._live.get(robot_id)
         if live is not None and live.open:
             await self.cancel(live.view["trip_id"], None, reason)
+        elif live is not None and halt_unconfirmed(live.view.get("detail")):
+            await self.retry_halt(live.view["trip_id"])
 
     # ---- loop ---------------------------------------------------------------------------
 
